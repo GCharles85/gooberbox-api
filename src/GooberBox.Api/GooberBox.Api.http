@@ -1,0 +1,6 @@
+@GooberBox.Api_HostAddress = http://localhost:5228
+
+GET {{GooberBox.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

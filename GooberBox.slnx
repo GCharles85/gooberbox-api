@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/GooberBox.Api/GooberBox.Api.csproj" />
+    <Project Path="src/GooberBox.Gateway/GooberBox.Gateway.csproj" />
+  </Folder>
+</Solution>

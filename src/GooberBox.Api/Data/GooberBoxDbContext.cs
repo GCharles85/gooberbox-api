@@ -1,0 +1,12 @@
+using GooberBox.Api.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace GooberBox.Api.Data;
+
+// Points at the SAME MySQL database the legacy PHP app uses (the shared integration point).
+public class GooberBoxDbContext : DbContext
+{
+    public GooberBoxDbContext(DbContextOptions<GooberBoxDbContext> options) : base(options) { }
+
+    public DbSet<User> Users => Set<User>();
+}

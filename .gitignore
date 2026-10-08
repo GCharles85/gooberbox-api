@@ -484,3 +484,11 @@ $RECYCLE.BIN/
 # EB publish output / artifact
 /publish/
 /api-deploy.zip
+
+# Elastic Beanstalk Files
+.elasticbeanstalk/*
+!.elasticbeanstalk/*.cfg.yml
+!.elasticbeanstalk/*.global.yml
+
+# local EB CLI state
+/.elasticbeanstalk/

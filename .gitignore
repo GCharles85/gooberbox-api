@@ -480,3 +480,7 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# EB publish output / artifact
+/publish/
+/api-deploy.zip

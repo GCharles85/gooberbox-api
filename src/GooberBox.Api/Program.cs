@@ -7,6 +7,12 @@ using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// On Elastic Beanstalk (.NET on Linux) the platform sets PORT and nginx forwards to it.
+// Locally PORT is unset, so we keep ASPNETCORE_URLS / launchSettings.
+var port = Environment.GetEnvironmentVariable("PORT");
+if (!string.IsNullOrEmpty(port))
+    builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
+
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
 

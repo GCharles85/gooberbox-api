@@ -25,5 +25,16 @@ if (Test-Path $ebext) { Copy-Item $ebext (Join-Path $out ".ebextensions") -Recur
 
 $zip = Join-Path $root "api-deploy.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
-Compress-Archive -Path (Join-Path $out "*") -DestinationPath $zip
+# Build the zip with forward-slash entry names. Windows PowerShell's Compress-Archive uses
+# backslashes, which EB's Linux `unzip` rejects ("appears to use backslashes as path separators").
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    $base = (Resolve-Path $out).Path.TrimEnd('\') + '\'
+    Get-ChildItem $out -Recurse -File -Force | ForEach-Object {
+        $entry = $_.FullName.Substring($base.Length) -replace '\\', '/'
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $entry) | Out-Null
+    }
+} finally { $archive.Dispose() }
 Write-Host "Done. Bundle: $out  |  Artifact: $zip" -ForegroundColor Green

@@ -9,4 +9,6 @@ public class GooberBoxDbContext : DbContext
     public GooberBoxDbContext(DbContextOptions<GooberBoxDbContext> options) : base(options) { }
 
     public DbSet<User> Users => Set<User>();
+    public DbSet<Item> Items => Set<Item>();
+    public DbSet<UserLike> UserLikes => Set<UserLike>();
 }

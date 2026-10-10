@@ -7,7 +7,12 @@ namespace GooberBox.Api.Controllers;
 [ApiController]
 [Route("generate")]
 [Authorize]
-public class GenerateController(ImageGenService imageGen, SceneBreakdownService sceneBreakdown, FfmpegService ffmpeg) : ControllerBase
+public class GenerateController(
+    ImageGenService imageGen,
+    SceneBreakdownService sceneBreakdown,
+    FfmpegService ffmpeg,
+    TtsService tts,
+    MusicService music) : ControllerBase
 {
     // GET /generate/selftest — confirm ffmpeg is present and the clip+concat path works end to end,
     // using blank frames (no OpenAI key / credits). Also the prod check that ffmpeg is on the box.
@@ -28,7 +33,15 @@ public class GenerateController(ImageGenService imageGen, SceneBreakdownService 
 
             var final = await ffmpeg.BuildVideoAsync([(f1, 2), (f2, 3)], dir, ct);
             var bytes = await System.IO.File.ReadAllBytesAsync(final, ct);
-            return Ok(new { ffmpeg = true, version, videoBytes = bytes.Length });
+
+            // Also exercise the audio-mux path with a synthesized silent track (no external APIs).
+            var silence = Path.Combine(dir, "silence.wav");
+            await ffmpeg.SynthSilenceAsync(1.5, silence, ct);
+            var sceneWithAudio = Path.Combine(dir, "scene_audio.mp4");
+            await ffmpeg.CreateSceneWithAudioAsync(f1, silence, musicPath: null, sceneWithAudio, sceneDuration: 2, ct: ct);
+            var audioMux = await ffmpeg.HasAudioStreamAsync(sceneWithAudio, ct);
+
+            return Ok(new { ffmpeg = true, version, videoBytes = bytes.Length, audioMux });
         }
         finally
         {
@@ -36,11 +49,14 @@ public class GenerateController(ImageGenService imageGen, SceneBreakdownService 
         }
     }
 
-    // POST /generate/video { dream, numScenes? } — the (nearly) full pipeline so far:
-    // dream -> scenes (gpt-4) -> one image per scene (gpt-image-2) -> clip per scene -> concat.
-    // Returns the mp4. Audio (TTS/music) and the S3 save (save_video_item) are still to come.
+    public record VideoInput(string? Dream, int NumScenes = 0, bool Voice = true, bool Music = false, string? VoiceId = null);
+
+    // POST /generate/video { dream, numScenes?, voice?, music?, voiceId? } — the pipeline so far:
+    // dream -> scenes (gpt-4) -> image per scene (gpt-image-2) -> optional narration (ElevenLabs) +
+    // optional music (Stability) -> clip per scene with audio -> concat. Returns the mp4.
+    // Still to come: the S3 save (save_video_item) that puts it in the feed.
     [HttpPost("video")]
-    public async Task<IActionResult> Video([FromBody] ScenesInput input, CancellationToken ct)
+    public async Task<IActionResult> Video([FromBody] VideoInput input, CancellationToken ct)
     {
         var dream = input?.Dream?.Trim() ?? "";
         if (dream.Length == 0) return BadRequest(new { error = "dream required" });
@@ -53,18 +69,35 @@ public class GenerateController(ImageGenService imageGen, SceneBreakdownService 
         try
         {
             Directory.CreateDirectory(dir);
-            var clipScenes = new List<(string Image, int Seconds)>();
+
+            // One shared music track (sized to the whole video) if requested and the key is set.
+            string? musicPath = null;
+            if (input.Music)
+            {
+                var totalSeconds = Math.Max(1, breakdown.Scenes.Sum(s => s.Duration));
+                var candidate = Path.Combine(dir, "music.wav");
+                if (await music.GenerateAsync(dream, totalSeconds, candidate, ct)) musicPath = candidate;
+            }
+
+            var clipScenes = new List<(string Image, int Seconds, string? Voice)>();
             foreach (var scene in breakdown.Scenes)
             {
                 var sceneDir = Path.Combine(dir, $"scene_{scene.Number}");
                 var images = await imageGen.GenerateSceneImagesAsync([scene.Prompt], sceneDir, ct);
-                if (images.Count > 0)
-                    clipScenes.Add((images[0], scene.Duration));
+                if (images.Count == 0) continue;
+
+                string? voicePath = null;
+                if (input.Voice && !string.IsNullOrWhiteSpace(scene.Narration))
+                {
+                    var candidate = Path.Combine(sceneDir, "voice.audio");
+                    if (await tts.GenerateAsync(scene.Narration, candidate, input.VoiceId, ct)) voicePath = candidate;
+                }
+                clipScenes.Add((images[0], scene.Duration, voicePath));
             }
             if (clipScenes.Count == 0)
                 return UnprocessableEntity(new { error = "no images produced" });
 
-            var final = await ffmpeg.BuildVideoAsync(clipScenes, dir, ct);
+            var final = await ffmpeg.BuildVideoWithAudioAsync(clipScenes, musicPath, dir, ct);
             var bytes = await System.IO.File.ReadAllBytesAsync(final, ct);
             return File(bytes, "video/mp4", "dream.mp4");
         }

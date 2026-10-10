@@ -66,6 +66,102 @@ public class FfmpegService(ILogger<FfmpegService> logger)
         return final;
     }
 
+    // Like BuildVideoAsync but each scene can carry a narration track, with one shared music track
+    // mixed under all scenes. Ports create_scene_with_audio + combine_videos.
+    public async Task<string> BuildVideoWithAudioAsync(
+        IReadOnlyList<(string Image, int Seconds, string? Voice)> scenes, string? musicPath, string workingDir, CancellationToken ct = default)
+    {
+        Directory.CreateDirectory(workingDir);
+        var clips = new List<string>();
+        for (var i = 0; i < scenes.Count; i++)
+        {
+            var clip = Path.Combine(workingDir, $"clip_{i + 1}.mp4");
+            await CreateSceneWithAudioAsync(scenes[i].Image, scenes[i].Voice, musicPath, clip, Math.Max(1, scenes[i].Seconds), ct: ct);
+            clips.Add(clip);
+        }
+
+        var final = Path.Combine(workingDir, "final.mp4");
+        if (clips.Count == 1)
+            File.Copy(clips[0], final, overwrite: true);
+        else
+            await ConcatAsync(clips, final, ct);
+        return final;
+    }
+
+    // Port of create_scene_with_audio: hold the image for max(sceneDuration, voice+1.5)s, build the
+    // audio (voice+music / music / voice) with the same fades/delays/volumes, then mux. No audio -> silent clip.
+    public async Task CreateSceneWithAudioAsync(string imagePath, string? voicePath, string? musicPath, string outputPath, int sceneDuration, int fps = 24, CancellationToken ct = default)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        const double silenceBefore = 0.5;
+        var hasVoice = !string.IsNullOrEmpty(voicePath) && File.Exists(voicePath);
+        var hasMusic = !string.IsNullOrEmpty(musicPath) && File.Exists(musicPath);
+
+        var voiceDuration = hasVoice ? await ProbeDurationAsync(voicePath!, ct) : 0;
+        var totalDuration = Math.Max(sceneDuration, voiceDuration + silenceBefore + 1);
+
+        var dir = Path.GetDirectoryName(outputPath)!;
+        var tempVideo = Path.Combine(dir, "temp_" + Path.GetFileName(outputPath));
+        var tempAudio = Path.Combine(dir, "temp_audio_" + Path.GetFileName(outputPath) + ".wav");
+
+        await RunCheckedAsync("ffmpeg",
+            ["-nostdin", "-y", "-loop", "1", "-i", imagePath, "-c:v", "libx264",
+             "-t", totalDuration.ToString(inv), "-pix_fmt", "yuv420p", "-r", fps.ToString(), tempVideo], ct);
+
+        var delayMs = ((int)(silenceBefore * 1000)).ToString();
+        var fadeOutStart = (totalDuration - 1.0).ToString(inv);
+        if (hasVoice && hasMusic)
+        {
+            var filter =
+                $"[0:a]afade=t=in:st=0:d=1,afade=t=out:st={fadeOutStart}:d=1,volume=0.15[music];" +
+                $"[1:a]adelay={delayMs}|{delayMs}[voice];" +
+                "[music][voice]amix=inputs=2:duration=longest";
+            await RunCheckedAsync("ffmpeg", ["-nostdin", "-y", "-i", musicPath!, "-i", voicePath!, "-filter_complex", filter, tempAudio], ct);
+        }
+        else if (hasMusic)
+        {
+            await RunCheckedAsync("ffmpeg", ["-nostdin", "-y", "-i", musicPath!, "-af",
+                $"afade=t=in:st=0:d=1,afade=t=out:st={fadeOutStart}:d=1,volume=0.25", tempAudio], ct);
+        }
+        else if (hasVoice)
+        {
+            await RunCheckedAsync("ffmpeg", ["-nostdin", "-y", "-i", voicePath!, "-af", $"adelay={delayMs}|{delayMs}", tempAudio], ct);
+        }
+
+        if (File.Exists(tempAudio))
+        {
+            await RunCheckedAsync("ffmpeg", ["-nostdin", "-y", "-i", tempVideo, "-i", tempAudio, "-c:v", "copy", "-c:a", "aac", "-shortest", outputPath], ct);
+            try { File.Delete(tempVideo); File.Delete(tempAudio); } catch { /* best effort */ }
+        }
+        else
+        {
+            File.Move(tempVideo, outputPath, overwrite: true);
+        }
+    }
+
+    public async Task<double> ProbeDurationAsync(string path, CancellationToken ct = default)
+    {
+        try
+        {
+            var (code, _, stdout) = await RunAsync("ffprobe",
+                ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path], ct);
+            return code == 0 && double.TryParse(stdout.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0;
+        }
+        catch { return 0; }
+    }
+
+    // A silent wav of the given length (used to exercise the audio-mux path without external APIs).
+    public Task SynthSilenceAsync(double seconds, string outputPath, CancellationToken ct = default)
+        => RunCheckedAsync("ffmpeg", ["-nostdin", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+            "-t", seconds.ToString(System.Globalization.CultureInfo.InvariantCulture), outputPath], ct);
+
+    public async Task<bool> HasAudioStreamAsync(string path, CancellationToken ct = default)
+    {
+        var (code, _, stdout) = await RunAsync("ffprobe",
+            ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path], ct);
+        return code == 0 && stdout.Contains("audio", StringComparison.OrdinalIgnoreCase);
+    }
+
     private async Task RunCheckedAsync(string exe, IReadOnlyList<string> args, CancellationToken ct)
     {
         var (code, stderr, _) = await RunAsync(exe, args, ct);

@@ -60,6 +60,9 @@ builder.Services.AddHttpClient<ImageGenService>(c => c.Timeout = TimeSpan.FromSe
 builder.Services.AddHttpClient<SceneBreakdownService>(c => c.Timeout = TimeSpan.FromSeconds(120));
 // ffmpeg video assembly (stateless shell-out).
 builder.Services.AddSingleton<FfmpegService>();
+// Audio: ElevenLabs narration + Stability music.
+builder.Services.AddHttpClient<TtsService>(c => c.Timeout = TimeSpan.FromSeconds(120));
+builder.Services.AddHttpClient<MusicService>(c => c.Timeout = TimeSpan.FromSeconds(180));
 
 // S3 for video streaming (presigned GET redirects). Mirrors the legacy src/s3_client.php:
 // explicit ACCESS_KEY/SECRET_ACCESS_KEY env vars if present (local dev), otherwise the default

@@ -75,4 +75,46 @@ public class ItemsController(GooberBoxDbContext db) : ControllerBase
 
         return Ok(new { success = true, action, fileId, newLikeCount });
     }
+
+    // GET /items/{fileId}/comments — comments on a post, oldest first. Anonymous allowed.
+    [HttpGet("{fileId}/comments")]
+    public async Task<IActionResult> GetComments(string fileId)
+    {
+        var comments = await db.Comments
+            .Where(c => c.Name == fileId)
+            .OrderBy(c => c.CreatedAt)
+            .Select(c => new { id = c.CommentId, content = c.Content, username = c.Username, createdAt = c.CreatedAt })
+            .ToListAsync();
+        return Ok(comments);
+    }
+
+    public record CommentInput(string? Content);
+
+    // POST /items/{fileId}/comments — add a comment. Replaces legacy post_comment.php, but
+    // ENFORCES login (the legacy version inserted a null username when logged out — the "null Today" bug).
+    [HttpPost("{fileId}/comments")]
+    [Authorize]
+    public async Task<IActionResult> AddComment(string fileId, [FromBody] CommentInput input)
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+
+        var content = input?.Content?.Trim() ?? "";
+        if (content.Length == 0)
+            return BadRequest(new { success = false, message = "Missing required fields" });
+
+        if (!await db.Items.AnyAsync(i => i.UploadId == fileId))
+            return NotFound(new { error = "Item not found" });
+
+        var comment = new Comment { Username = me, Content = content, Name = fileId };
+        db.Comments.Add(comment);
+        await db.SaveChangesAsync();
+        await db.Entry(comment).ReloadAsync(); // pick up the DB-generated CreatedAt
+
+        return Ok(new
+        {
+            success = true,
+            comment = new { id = comment.CommentId, content = comment.Content, username = comment.Username, createdAt = comment.CreatedAt },
+        });
+    }
 }

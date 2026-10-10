@@ -23,6 +23,19 @@ builder.Services.AddDbContext<GooberBoxDbContext>(o =>
 
 builder.Services.AddScoped<JwtService>();
 
+// S3 for video streaming (presigned GET redirects). Mirrors the legacy src/s3_client.php:
+// explicit ACCESS_KEY/SECRET_ACCESS_KEY env vars if present (local dev), otherwise the default
+// AWS chain (EB instance role in prod). The signing creds need s3:GetObject on the bucket.
+builder.Services.AddSingleton<Amazon.S3.IAmazonS3>(_ =>
+{
+    var region = Amazon.RegionEndpoint.GetBySystemName(builder.Configuration["S3:Region"] ?? "us-east-1");
+    var key = Environment.GetEnvironmentVariable("ACCESS_KEY");
+    var secret = Environment.GetEnvironmentVariable("SECRET_ACCESS_KEY");
+    return (!string.IsNullOrEmpty(key) && !string.IsNullOrEmpty(secret))
+        ? new Amazon.S3.AmazonS3Client(new Amazon.Runtime.BasicAWSCredentials(key, secret), region)
+        : new Amazon.S3.AmazonS3Client(region);
+});
+
 // Validate the JWT from the `gb_auth` cookie (so [Authorize] endpoints like /auth/me work).
 var jwtSecret = builder.Configuration["Jwt:Secret"]!;
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)

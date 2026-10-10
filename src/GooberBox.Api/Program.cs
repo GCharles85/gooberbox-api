@@ -58,6 +58,8 @@ builder.Services.AddScoped<JwtService>();
 builder.Services.AddHttpClient<ImageGenService>(c => c.Timeout = TimeSpan.FromSeconds(180));
 // Dream -> scene breakdown (OpenAI gpt-4 chat).
 builder.Services.AddHttpClient<SceneBreakdownService>(c => c.Timeout = TimeSpan.FromSeconds(120));
+// ffmpeg video assembly (stateless shell-out).
+builder.Services.AddSingleton<FfmpegService>();
 
 // S3 for video streaming (presigned GET redirects). Mirrors the legacy src/s3_client.php:
 // explicit ACCESS_KEY/SECRET_ACCESS_KEY env vars if present (local dev), otherwise the default

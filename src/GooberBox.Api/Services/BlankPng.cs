@@ -9,69 +9,73 @@ public static class BlankPng
 {
     public static byte[] Create(int width, int height)
     {
-        using var ms = new MemoryStream();
-        ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]); // PNG signature
+        using var png = new MemoryStream();
+        png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]); // PNG signature
 
-        var ihdr = new byte[13];
-        WriteBe(ihdr, 0, width);
-        WriteBe(ihdr, 4, height);
-        ihdr[8] = 8;  // bit depth
-        ihdr[9] = 2;  // color type: truecolor RGB
-        // ihdr[10..12] = 0: compression, filter, interlace
-        WriteChunk(ms, "IHDR", ihdr);
+        var headerData = new byte[13];
+        WriteBigEndian(headerData, offset: 0, value: width);
+        WriteBigEndian(headerData, offset: 4, value: height);
+        headerData[8] = 8; // bits per channel
+        headerData[9] = 2; // color type 2 = truecolor RGB
+        // headerData[10..12] stay 0: compression / filter / interlace
+        WriteChunk(png, "IHDR", headerData);
 
-        // Raw scanlines: each row is a filter byte (0 = None) + width*3 bytes. All zero = black.
-        var raw = new byte[height * (1 + width * 3)];
-        using var compressed = new MemoryStream();
-        using (var z = new ZLibStream(compressed, CompressionLevel.Optimal, leaveOpen: true))
-            z.Write(raw, 0, raw.Length);
-        WriteChunk(ms, "IDAT", compressed.ToArray());
+        // One scanline per row: a leading filter byte (0 = None) + width*3 color bytes.
+        // All-zero bytes = opaque black, which also deflates to almost nothing.
+        var scanlines = new byte[height * (1 + width * 3)];
+        using var pixelData = new MemoryStream();
+        using (var deflate = new ZLibStream(pixelData, CompressionLevel.Optimal, leaveOpen: true))
+            deflate.Write(scanlines, 0, scanlines.Length);
+        WriteChunk(png, "IDAT", pixelData.ToArray());
 
-        WriteChunk(ms, "IEND", []);
-        return ms.ToArray();
+        WriteChunk(png, "IEND", []);
+        return png.ToArray();
     }
 
-    private static void WriteBe(byte[] b, int offset, int v)
+    private static void WriteBigEndian(byte[] buffer, int offset, int value)
     {
-        b[offset] = (byte)(v >> 24);
-        b[offset + 1] = (byte)(v >> 16);
-        b[offset + 2] = (byte)(v >> 8);
-        b[offset + 3] = (byte)v;
+        buffer[offset] = (byte)(value >> 24);
+        buffer[offset + 1] = (byte)(value >> 16);
+        buffer[offset + 2] = (byte)(value >> 8);
+        buffer[offset + 3] = (byte)value;
     }
 
-    private static void WriteChunk(Stream s, string type, byte[] data)
+    private static void WriteChunk(Stream output, string chunkType, byte[] chunkData)
     {
-        var len = new byte[4];
-        WriteBe(len, 0, data.Length);
-        s.Write(len);
-        var typeBytes = Encoding.ASCII.GetBytes(type);
-        s.Write(typeBytes);
-        s.Write(data);
-        var crc = new byte[4];
-        WriteBe(crc, 0, (int)Crc32(typeBytes, data));
-        s.Write(crc);
+        var lengthPrefix = new byte[4];
+        WriteBigEndian(lengthPrefix, offset: 0, value: chunkData.Length);
+        output.Write(lengthPrefix);
+
+        var typeBytes = Encoding.ASCII.GetBytes(chunkType);
+        output.Write(typeBytes);
+        output.Write(chunkData);
+
+        var checksum = new byte[4];
+        WriteBigEndian(checksum, offset: 0, value: (int)Crc32(typeBytes, chunkData));
+        output.Write(checksum);
     }
 
-    private static readonly uint[] CrcTable = BuildCrcTable();
+    private static readonly uint[] Crc32Table = BuildCrc32Table();
 
-    private static uint[] BuildCrcTable()
+    private static uint[] BuildCrc32Table()
     {
         var table = new uint[256];
-        for (uint n = 0; n < 256; n++)
+        for (uint index = 0; index < 256; index++)
         {
-            var c = n;
-            for (var k = 0; k < 8; k++)
-                c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
-            table[n] = c;
+            var remainder = index;
+            for (var bit = 0; bit < 8; bit++)
+                remainder = (remainder & 1) != 0 ? 0xEDB88320 ^ (remainder >> 1) : remainder >> 1;
+            table[index] = remainder;
         }
         return table;
     }
 
-    private static uint Crc32(byte[] a, byte[] b)
+    // CRC-32 over the chunk type followed by its data (PNG checksums both together).
+    private static uint Crc32(byte[] chunkType, byte[] chunkData)
     {
-        var c = 0xFFFFFFFF;
-        foreach (var x in a) c = CrcTable[(c ^ x) & 0xFF] ^ (c >> 8);
-        foreach (var x in b) c = CrcTable[(c ^ x) & 0xFF] ^ (c >> 8);
-        return c ^ 0xFFFFFFFF;
+        var crc = 0xFFFFFFFFu;
+        foreach (var value in chunkType) crc = Crc32Table[(crc ^ value) & 0xFF] ^ (crc >> 8);
+        foreach (var value in chunkData) crc = Crc32Table[(crc ^ value) & 0xFF] ^ (crc >> 8);
+        return crc ^ 0xFFFFFFFF;
     }
 }

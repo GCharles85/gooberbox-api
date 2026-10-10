@@ -56,6 +56,8 @@ builder.Services.AddScoped<JwtService>();
 
 // Image generation (OpenAI gpt-image-2). Long timeout: generating several frames is slow.
 builder.Services.AddHttpClient<ImageGenService>(c => c.Timeout = TimeSpan.FromSeconds(180));
+// Dream -> scene breakdown (OpenAI gpt-4 chat).
+builder.Services.AddHttpClient<SceneBreakdownService>(c => c.Timeout = TimeSpan.FromSeconds(120));
 
 // S3 for video streaming (presigned GET redirects). Mirrors the legacy src/s3_client.php:
 // explicit ACCESS_KEY/SECRET_ACCESS_KEY env vars if present (local dev), otherwise the default

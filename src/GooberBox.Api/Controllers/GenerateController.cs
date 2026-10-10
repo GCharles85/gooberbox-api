@@ -7,8 +7,26 @@ namespace GooberBox.Api.Controllers;
 [ApiController]
 [Route("generate")]
 [Authorize]
-public class GenerateController(ImageGenService imageGen) : ControllerBase
+public class GenerateController(ImageGenService imageGen, SceneBreakdownService sceneBreakdown) : ControllerBase
 {
+    public record ScenesInput(string? Dream, int NumScenes = 0);
+
+    // POST /generate/scenes { dream, numScenes? } — dream -> structured scene breakdown (gpt-4).
+    // First step of the generation pipeline; each scene's prompt feeds /generate/images.
+    [HttpPost("scenes")]
+    public async Task<IActionResult> Scenes([FromBody] ScenesInput input, CancellationToken ct)
+    {
+        var dream = input?.Dream?.Trim() ?? "";
+        if (dream.Length == 0) return BadRequest(new { error = "dream required" });
+
+        var result = await sceneBreakdown.GenerateAsync(dream, Math.Max(0, input!.NumScenes), ct);
+        return Ok(new
+        {
+            numScenes = result.NumScenes,
+            scenes = result.Scenes.Select(s => new { s.Number, s.Prompt, s.Narration, s.Duration }),
+        });
+    }
+
     public record ImagesInput(List<string>? Prompts);
 
     // POST /generate/images { prompts: [...] } — generate one frame per prompt (gpt-image-2).

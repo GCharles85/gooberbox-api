@@ -65,14 +65,14 @@ public partial class SceneBreakdownService(HttpClient http, IConfiguration confi
         sb.Append("Output in EXACTLY this format:\n\n");
         sb.Append("Number of Scenes: [2-8]\n\n");
         sb.Append("Scene 1:\n");
-        sb.Append("DALL-E: [detailed image prompt for scene 1 — artistic style, lighting, mood, specific visual details]\n");
+        sb.Append("Image: [detailed image prompt for scene 1 — artistic style, lighting, mood, specific visual details]\n");
         sb.Append("Narration: [2-3 sentence narration, ~5-10 seconds when spoken]\n");
         sb.Append("Duration: [estimated seconds for this scene]\n\n");
         sb.Append("[Continue for all scenes...]\n\n");
 
         var sceneRule = specifiedNumScenes > 0 ? $"EXACTLY {specifiedNumScenes} scenes" : "between 2 and 8 scenes";
         sb.Append($"CRITICAL RULES: You MUST ALWAYS output the exact format above with {sceneRule} ");
-        sb.Append("(Number of Scenes:, then Scene N: with DALL-E:, Narration:, Duration: lines). ");
+        sb.Append("(Number of Scenes:, then Scene N: with Image:, Narration:, Duration: lines). ");
         sb.Append("NEVER ask for clarification, NEVER apologize, NEVER reply conversationally. ");
         sb.Append("If the dream description is short, vague, or a single phrase, creatively invent vivid, specific visual details to build a full dream. ");
         sb.Append("Begin your reply with 'Number of Scenes:'.");
@@ -126,7 +126,7 @@ public partial class SceneBreakdownService(HttpClient http, IConfiguration confi
     [GeneratedRegex(@"Number of Scenes:\s*(\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex NumScenesRegex();
 
-    [GeneratedRegex(@"Scene\s+(\d+):\s*\n+DALL-E:\s*([^\n]+)\s*\n+Narration:\s*([^\n]+(?:\n[^\n]+)*?)(?:\s*\n+Duration:\s*([^\n]+)|$)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"Scene\s+(\d+):\s*\n+Image:\s*([^\n]+)\s*\n+Narration:\s*([^\n]+(?:\n[^\n]+)*?)(?:\s*\n+Duration:\s*([^\n]+)|$)", RegexOptions.IgnoreCase)]
     private static partial Regex SceneRegex();
 
     [GeneratedRegex(@"\d+")]

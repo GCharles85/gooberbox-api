@@ -7,6 +7,37 @@ using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Dev only: load a local .env (gitignored) so you can supply AWS keys for S3 without putting
+// them in appsettings or committing them. Mirrors how the legacy PHP app reads its .env.
+// Walks up from the content root / cwd so it finds a repo-root .env no matter where the app runs.
+if (builder.Environment.IsDevelopment())
+{
+    static string? FindEnv(string start)
+    {
+        for (var d = new DirectoryInfo(start); d is not null; d = d.Parent)
+        {
+            var p = Path.Combine(d.FullName, ".env");
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    var envPath = FindEnv(builder.Environment.ContentRootPath) ?? FindEnv(Directory.GetCurrentDirectory());
+    if (envPath is not null)
+    {
+        foreach (var raw in File.ReadAllLines(envPath))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            var eq = line.IndexOf('=');
+            if (eq <= 0) continue;
+            var name = line[..eq].Trim();
+            var value = line[(eq + 1)..].Trim().Trim('"');
+            if (value.Length > 0) Environment.SetEnvironmentVariable(name, value);
+        }
+    }
+}
+
 // On Elastic Beanstalk (.NET on Linux) the platform sets PORT and nginx forwards to it.
 // Locally PORT is unset, so we keep ASPNETCORE_URLS / launchSettings.
 var port = Environment.GetEnvironmentVariable("PORT");

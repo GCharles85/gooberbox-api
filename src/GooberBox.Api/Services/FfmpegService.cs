@@ -162,6 +162,27 @@ public class FfmpegService(ILogger<FfmpegService> logger)
         return code == 0 && stdout.Contains("audio", StringComparison.OrdinalIgnoreCase);
     }
 
+    // Boost volume 25% and move the moov atom to the front (+faststart) so browsers can play the
+    // video over progressive HTTP (ports the finalize step in dream2img_actual.php). No audio -> just
+    // faststart. Returns the finalized path, or the original on failure.
+    public async Task<string> FinalizeAsync(string inputPath, CancellationToken ct = default)
+    {
+        var output = Path.Combine(Path.GetDirectoryName(inputPath)!, "final_" + Path.GetFileName(inputPath));
+        try
+        {
+            if (await HasAudioStreamAsync(inputPath, ct))
+                await RunCheckedAsync("ffmpeg", ["-nostdin", "-y", "-i", inputPath, "-c:v", "copy", "-filter:a", "volume=1.25,alimiter", "-movflags", "+faststart", output], ct);
+            else
+                await RunCheckedAsync("ffmpeg", ["-nostdin", "-y", "-i", inputPath, "-c", "copy", "-movflags", "+faststart", output], ct);
+            return output;
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "finalize failed; using original video");
+            return inputPath;
+        }
+    }
+
     private async Task RunCheckedAsync(string exe, IReadOnlyList<string> args, CancellationToken ct)
     {
         var (code, stderr, _) = await RunAsync(exe, args, ct);

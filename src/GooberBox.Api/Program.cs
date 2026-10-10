@@ -63,6 +63,8 @@ builder.Services.AddSingleton<FfmpegService>();
 // Audio: ElevenLabs narration + Stability music.
 builder.Services.AddHttpClient<TtsService>(c => c.Timeout = TimeSpan.FromSeconds(120));
 builder.Services.AddHttpClient<MusicService>(c => c.Timeout = TimeSpan.FromSeconds(180));
+// Finalize + upload the mp4 to S3 and insert the items row (save_video_item).
+builder.Services.AddScoped<VideoStoreService>();
 
 // S3 for video streaming (presigned GET redirects). Mirrors the legacy src/s3_client.php:
 // explicit ACCESS_KEY/SECRET_ACCESS_KEY env vars if present (local dev), otherwise the default

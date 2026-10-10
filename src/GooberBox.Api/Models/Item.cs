@@ -12,6 +12,15 @@ public class Item
     [Column("ID")]
     public int Id { get; set; }
 
+    [Column("Name")]
+    public string Name { get; set; } = "";
+
+    [Column("Keywords")]
+    public string Keywords { get; set; } = "";
+
+    [Column("Description")]
+    public string? Description { get; set; }
+
     [Column("Path")]
     public string? Path { get; set; }
 

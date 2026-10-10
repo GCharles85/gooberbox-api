@@ -37,6 +37,35 @@ public class ItemsController(GooberBoxDbContext db) : ControllerBase
         return Ok(feed);
     }
 
+    public record SaveItemInput(string? Name, string? Path, string? UploadId, string? Keywords, string? Description);
+
+    // POST /items — insert an items row (uploaded_by = the JWT user). Ports save_video_item.php's DB
+    // insert; the S3 upload is handled by VideoStoreService in the generation flow.
+    [HttpPost]
+    [Authorize]
+    public async Task<IActionResult> Save([FromBody] SaveItemInput input)
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+        if (string.IsNullOrWhiteSpace(input?.Name) || string.IsNullOrWhiteSpace(input.Path) || string.IsNullOrWhiteSpace(input.UploadId))
+            return BadRequest(new { status = "error", message = "Missing required field (name, path, uploadId)" });
+
+        static string Trunc(string s, int max) => s.Length <= max ? s : s[..max];
+
+        var item = new Item
+        {
+            Name = Trunc(input.Name.Trim(), 100),
+            Keywords = Trunc(string.IsNullOrWhiteSpace(input.Keywords) ? "dream, video, generated" : input.Keywords!.Trim(), 100),
+            Path = Trunc(input.Path.Trim(), 100),
+            Description = string.IsNullOrWhiteSpace(input.Description) ? $"Dream video generated on {DateTime.Now:yyyy-MM-dd HH:mm:ss}" : input.Description,
+            UploadedBy = me,
+            UploadId = input.UploadId.Trim(),
+        };
+        db.Items.Add(item);
+        await db.SaveChangesAsync();
+        return Ok(new { status = "success", message = "Video saved to items table", itemId = item.Id });
+    }
+
     // POST /items/{fileId}/like — toggle the current user's like. Replaces legacy toggle_like.php,
     // but decides the direction from the DB (not a client-supplied flag), so it can't desync.
     [HttpPost("{fileId}/like")]

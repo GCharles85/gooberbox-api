@@ -12,7 +12,8 @@ public class GenerateController(
     SceneBreakdownService sceneBreakdown,
     FfmpegService ffmpeg,
     TtsService tts,
-    MusicService music) : ControllerBase
+    MusicService music,
+    VideoStoreService videoStore) : ControllerBase
 {
     // GET /generate/selftest — confirm ffmpeg is present and the clip+concat path works end to end,
     // using blank frames (no OpenAI key / credits). Also the prod check that ffmpeg is on the box.
@@ -41,7 +42,11 @@ public class GenerateController(
             await ffmpeg.CreateSceneWithAudioAsync(f1, silence, musicPath: null, sceneWithAudio, sceneDuration: 2, ct: ct);
             var audioMux = await ffmpeg.HasAudioStreamAsync(sceneWithAudio, ct);
 
-            return Ok(new { ffmpeg = true, version, videoBytes = bytes.Length, audioMux });
+            // Exercise the finalize (volume boost + faststart) on the clip that has audio.
+            var finalized = await ffmpeg.FinalizeAsync(sceneWithAudio, ct);
+            var finalizeOk = await ffmpeg.HasAudioStreamAsync(finalized, ct);
+
+            return Ok(new { ffmpeg = true, version, videoBytes = bytes.Length, audioMux, finalizeOk });
         }
         finally
         {
@@ -49,7 +54,7 @@ public class GenerateController(
         }
     }
 
-    public record VideoInput(string? Dream, int NumScenes = 0, bool Voice = true, bool Music = false, string? VoiceId = null);
+    public record VideoInput(string? Dream, int NumScenes = 0, bool Voice = true, bool Music = false, string? VoiceId = null, bool Save = false);
 
     // POST /generate/video { dream, numScenes?, voice?, music?, voiceId? } — the pipeline so far:
     // dream -> scenes (gpt-4) -> image per scene (gpt-image-2) -> optional narration (ElevenLabs) +
@@ -98,6 +103,15 @@ public class GenerateController(
                 return UnprocessableEntity(new { error = "no images produced" });
 
             var final = await ffmpeg.BuildVideoWithAudioAsync(clipScenes, musicPath, dir, ct);
+
+            // Save to the feed: finalize + upload to S3 + insert the items row.
+            if (input.Save)
+            {
+                var me = User.FindFirst("sub")?.Value ?? "anonymous";
+                var saved = await videoStore.SaveAsync(final, me, dream, ct);
+                return Ok(new { status = "success", uploadId = saved.UploadId, path = saved.Path, itemId = saved.ItemId });
+            }
+
             var bytes = await System.IO.File.ReadAllBytesAsync(final, ct);
             return File(bytes, "video/mp4", "dream.mp4");
         }

@@ -54,19 +54,21 @@ public class GenerateController(
         }
     }
 
-    public record VideoInput(string? Dream, int NumScenes = 0, bool Voice = true, bool Music = false, string? VoiceId = null, bool Save = false);
+    public record VideoInput(
+        string? Prompt, int NumScenes = 0, bool Voice = true, bool Music = false,
+        string? VoiceId = null, bool Save = false, string? MusicPrompt = null, string? NarrationPrompt = null);
 
-    // POST /generate/video { dream, numScenes?, voice?, music?, voiceId? } — the pipeline so far:
-    // dream -> scenes (gpt-4) -> image per scene (gpt-image-2) -> optional narration (ElevenLabs) +
-    // optional music (Stability) -> clip per scene with audio -> concat. Returns the mp4.
-    // Still to come: the S3 save (save_video_item) that puts it in the feed.
+    // POST /generate/video { prompt, numScenes?, voice?, music?, voiceId?, musicPrompt?, narrationPrompt?, save? }:
+    // prompt -> scenes (gpt-4) -> image per scene (gpt-image-2) -> optional narration (ElevenLabs) +
+    // optional music (Stability) -> clip per scene with audio -> concat -> (save: S3 + items row). Returns the mp4
+    // (or {uploadId,path,itemId} when save).
     [HttpPost("video")]
     public async Task<IActionResult> Video([FromBody] VideoInput input, CancellationToken ct)
     {
-        var dream = input?.Dream?.Trim() ?? "";
-        if (dream.Length == 0) return BadRequest(new { error = "dream required" });
+        var prompt = input?.Prompt?.Trim() ?? "";
+        if (prompt.Length == 0) return BadRequest(new { error = "prompt required" });
 
-        var breakdown = await sceneBreakdown.GenerateAsync(dream, Math.Max(0, input!.NumScenes), ct);
+        var breakdown = await sceneBreakdown.GenerateAsync(prompt, Math.Max(0, input!.NumScenes), input.NarrationPrompt, ct);
         if (breakdown.Scenes.Count == 0)
             return UnprocessableEntity(new { error = "no scenes produced (is OPENAI_API_KEY set?)" });
 
@@ -81,7 +83,8 @@ public class GenerateController(
             {
                 var totalSeconds = Math.Max(1, breakdown.Scenes.Sum(s => s.Duration));
                 var candidate = Path.Combine(dir, "music.wav");
-                if (await music.GenerateAsync(dream, totalSeconds, candidate, ct)) musicPath = candidate;
+                var musicText = string.IsNullOrWhiteSpace(input.MusicPrompt) ? prompt : input.MusicPrompt!.Trim();
+                if (await music.GenerateAsync(musicText, totalSeconds, candidate, ct)) musicPath = candidate;
             }
 
             var clipScenes = new List<(string Image, int Seconds, string? Voice)>();
@@ -108,12 +111,12 @@ public class GenerateController(
             if (input.Save)
             {
                 var me = User.FindFirst("sub")?.Value ?? "anonymous";
-                var saved = await videoStore.SaveAsync(final, me, dream, ct);
+                var saved = await videoStore.SaveAsync(final, me, prompt, ct);
                 return Ok(new { status = "success", uploadId = saved.UploadId, path = saved.Path, itemId = saved.ItemId });
             }
 
             var bytes = await System.IO.File.ReadAllBytesAsync(final, ct);
-            return File(bytes, "video/mp4", "dream.mp4");
+            return File(bytes, "video/mp4", "video.mp4");
         }
         finally
         {
@@ -121,17 +124,17 @@ public class GenerateController(
         }
     }
 
-    public record ScenesInput(string? Dream, int NumScenes = 0);
+    public record ScenesInput(string? Prompt, int NumScenes = 0, string? NarrationPrompt = null);
 
-    // POST /generate/scenes { dream, numScenes? } — dream -> structured scene breakdown (gpt-4).
+    // POST /generate/scenes { prompt, numScenes? } — prompt -> structured scene breakdown (gpt-4).
     // First step of the generation pipeline; each scene's prompt feeds /generate/images.
     [HttpPost("scenes")]
     public async Task<IActionResult> Scenes([FromBody] ScenesInput input, CancellationToken ct)
     {
-        var dream = input?.Dream?.Trim() ?? "";
-        if (dream.Length == 0) return BadRequest(new { error = "dream required" });
+        var prompt = input?.Prompt?.Trim() ?? "";
+        if (prompt.Length == 0) return BadRequest(new { error = "prompt required" });
 
-        var result = await sceneBreakdown.GenerateAsync(dream, Math.Max(0, input!.NumScenes), ct);
+        var result = await sceneBreakdown.GenerateAsync(prompt, Math.Max(0, input!.NumScenes), input.NarrationPrompt, ct);
         return Ok(new
         {
             numScenes = result.NumScenes,
@@ -143,7 +146,7 @@ public class GenerateController(
 
     // POST /generate/images { prompts: [...] } — generate one frame per prompt (gpt-image-2).
     // Returns each frame as a data URL. This exercises the image-gen step of the pipeline on its own;
-    // the full dream->video orchestrator will call ImageGenService directly.
+    // the full prompt->video flow (POST /generate/video) calls ImageGenService directly.
     [HttpPost("images")]
     public async Task<IActionResult> Images([FromBody] ImagesInput input, CancellationToken ct)
     {

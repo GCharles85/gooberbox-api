@@ -22,9 +22,9 @@ public class VideoStoreService(
     public async Task<SavedVideo> SaveAsync(string mp4Path, string username, string description, CancellationToken ct = default)
     {
         var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        var baseName = $"dream_video_{stamp}"; // items.Name
-        var uploadId = stamp;                   // feed fileId / items.uploadId
-        var key = $"uploads/{baseName}.mp4";    // items.Path + S3 key
+        var baseName = $"video_{stamp}";     // items.Name
+        var uploadId = stamp;                 // feed fileId / items.uploadId
+        var key = $"uploads/{baseName}.mp4";  // items.Path + S3 key
 
         var finalized = await ffmpeg.FinalizeAsync(mp4Path, ct);
 
@@ -44,7 +44,7 @@ public class VideoStoreService(
         var item = new Item
         {
             Name = baseName,
-            Keywords = "dream, video, generated",
+            Keywords = "video, generated, ai",
             Path = key,
             Description = description,
             UploadedBy = username,

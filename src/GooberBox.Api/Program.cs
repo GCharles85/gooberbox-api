@@ -4,8 +4,29 @@ using GooberBox.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using Serilog;
+using Serilog.Events;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Server-side logging to rolling files (logs/gooberbox-YYYYMMDD.log): a new file each day or when
+// the current one reaches 10 MB, keeping the last 7 files (older ones auto-deleted) so logs stay
+// bounded. Noisy framework categories (EF SQL, HttpClient) are quieted so the file is readable.
+builder.Host.UseSerilog((ctx, cfg) => cfg
+    .MinimumLevel.Information()
+    .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
+    .MinimumLevel.Override("Microsoft.EntityFrameworkCore", LogEventLevel.Warning)
+    .MinimumLevel.Override("System.Net.Http.HttpClient", LogEventLevel.Warning)
+    .Enrich.FromLogContext()
+    .WriteTo.Console()
+    .WriteTo.File(
+        path: Path.Combine(ctx.HostingEnvironment.ContentRootPath, "logs", "gooberbox-.log"),
+        rollingInterval: RollingInterval.Day,
+        fileSizeLimitBytes: 10_000_000,
+        rollOnFileSizeLimit: true,
+        retainedFileCountLimit: 7,
+        shared: true,
+        outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}"));
 
 // Dev only: load a local .env (gitignored) so you can supply AWS keys for S3 without putting
 // them in appsettings or committing them. Mirrors how the legacy PHP app reads its .env.
@@ -107,6 +128,9 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 builder.Services.AddAuthorization();
 
 var app = builder.Build();
+
+// One concise line per HTTP request (method, path, status, elapsed) instead of the framework's verbose logs.
+app.UseSerilogRequestLogging();
 
 if (app.Environment.IsDevelopment())
     app.MapOpenApi();

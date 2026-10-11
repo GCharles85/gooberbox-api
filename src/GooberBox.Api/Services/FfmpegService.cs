@@ -207,7 +207,16 @@ public class FfmpegService(ILogger<FfmpegService> logger)
         using var process = Process.Start(psi) ?? throw new InvalidOperationException($"Could not start {exe}");
         var stderrTask = process.StandardError.ReadToEndAsync(ct);
         var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct);
+        try
+        {
+            await process.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // On cancel (e.g. the user hit Stop) kill the ffmpeg process instead of orphaning it.
+            try { process.Kill(entireProcessTree: true); } catch { /* already gone */ }
+            throw;
+        }
         return (process.ExitCode, await stderrTask, await stdoutTask);
     }
 }

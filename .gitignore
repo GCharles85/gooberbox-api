@@ -492,3 +492,7 @@ $RECYCLE.BIN/
 
 # local EB CLI state
 /.elasticbeanstalk/
+
+# Serilog output
+/logs/
+src/GooberBox.Api/logs/

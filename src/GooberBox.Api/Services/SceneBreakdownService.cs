@@ -7,8 +7,8 @@ namespace GooberBox.Api.Services;
 public record Scene(int Number, string Prompt, string Narration, int Duration);
 public record SceneBreakdown(int NumScenes, IReadOnlyList<Scene> Scenes);
 
-// Port of the dream -> scene-breakdown step in interpolation/dream2img_actual.php.
-// Asks OpenAI chat (gpt-4) to turn a free-text dream into a fixed-format list of scenes, then
+// Port of the prompt -> scene-breakdown step in interpolation/dream2img_actual.php.
+// Asks OpenAI chat (gpt-4) to turn a free-text prompt into a fixed-format list of scenes, then
 // parses that text into structured scenes {number, image prompt, narration, duration}.
 // NOTE: the legacy also folds voice/music instructions into the system prompt; those are deferred
 // until the TTS/music steps are migrated. This covers the core dream -> scenes behavior.
@@ -20,13 +20,13 @@ public partial class SceneBreakdownService(HttpClient http, IConfiguration confi
     private string? ApiKey =>
         config["OPENAI_API_KEY"] ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
 
-    public async Task<SceneBreakdown> GenerateAsync(string dreamDescription, int specifiedNumScenes, CancellationToken ct = default)
+    public async Task<SceneBreakdown> GenerateAsync(string prompt, int specifiedNumScenes, string? narrationGuidance = null, CancellationToken ct = default)
     {
         var messages = new[]
         {
-            new { role = "system", content = BuildSystemPrompt(specifiedNumScenes) },
-            new { role = "user", content = $"Generate creative scene breakdowns for this dream: {dreamDescription}" },
-            new { role = "assistant", content = "I'll analyze your dream and create scene breakdowns." },
+            new { role = "system", content = BuildSystemPrompt(specifiedNumScenes, narrationGuidance) },
+            new { role = "user", content = $"Generate creative scene breakdowns for this prompt: {prompt}" },
+            new { role = "assistant", content = "I'll analyze your prompt and create scene breakdowns." },
             new { role = "user", content = "Please generate the scene breakdown now." },
         };
 
@@ -53,10 +53,10 @@ public partial class SceneBreakdownService(HttpClient http, IConfiguration confi
         return new SceneBreakdown(numScenes, scenes);
     }
 
-    private static string BuildSystemPrompt(int specifiedNumScenes)
+    private static string BuildSystemPrompt(int specifiedNumScenes, string? narrationGuidance)
     {
         var sb = new StringBuilder();
-        sb.Append("You are a creative director that breaks a dream description into vivid visual scenes. ");
+        sb.Append("You are a creative director that breaks a video prompt into vivid visual scenes. ");
         if (specifiedNumScenes > 0)
             sb.Append($"Create EXACTLY {specifiedNumScenes} scenes, numbered Scene 1 through Scene {specifiedNumScenes}, and set 'Number of Scenes:' to {specifiedNumScenes}. ");
         else
@@ -74,7 +74,9 @@ public partial class SceneBreakdownService(HttpClient http, IConfiguration confi
         sb.Append($"CRITICAL RULES: You MUST ALWAYS output the exact format above with {sceneRule} ");
         sb.Append("(Number of Scenes:, then Scene N: with Image:, Narration:, Duration: lines). ");
         sb.Append("NEVER ask for clarification, NEVER apologize, NEVER reply conversationally. ");
-        sb.Append("If the dream description is short, vague, or a single phrase, creatively invent vivid, specific visual details to build a full dream. ");
+        sb.Append("If the prompt is short, vague, or a single phrase, creatively invent vivid, specific visual details to build a full video. ");
+        if (!string.IsNullOrWhiteSpace(narrationGuidance))
+            sb.Append($"For the narration, follow this guidance: {narrationGuidance.Trim()} ");
         sb.Append("Begin your reply with 'Number of Scenes:'.");
         return sb.ToString();
     }

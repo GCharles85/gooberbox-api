@@ -101,6 +101,10 @@ public class ImageGenService(HttpClient http, IConfiguration config, ILogger<Ima
                 var snippet = prompt.Length > 100 ? prompt[..100] + "..." : prompt;
                 logger.LogError("Image gen failed ({Status}) for prompt '{Prompt}': {Body}",
                     (int)resp.StatusCode, snippet.ReplaceLineEndings(" "), body);
+                // A content-moderation block is a real content issue — fail the whole generation with a
+                // clear message instead of silently falling back to a blank frame.
+                if (body.Contains("moderation_blocked", StringComparison.OrdinalIgnoreCase))
+                    throw new ContentBlockedException("A scene in your prompt was blocked by the content safety system. Please try a different prompt.");
                 return null;
             }
 
@@ -109,6 +113,10 @@ public class ImageGenService(HttpClient http, IConfiguration config, ILogger<Ima
             var b64 = doc.RootElement.GetProperty("data")[0].GetProperty("b64_json").GetString();
             return string.IsNullOrEmpty(b64) ? null : Convert.FromBase64String(b64);
         }
+        catch (ContentBlockedException)
+        {
+            throw; // propagate so the generation fails with the moderation message
+        }
         catch (Exception e)
         {
             logger.LogError(e, "Image gen request error");
@@ -116,3 +124,6 @@ public class ImageGenService(HttpClient http, IConfiguration config, ILogger<Ima
         }
     }
 }
+
+// Thrown when the content-safety system rejects a prompt/scene; surfaced to the user as the job error.
+public class ContentBlockedException(string message) : Exception(message);

@@ -55,6 +55,38 @@ public class TtsService(HttpClient http, IConfiguration config, ILogger<TtsServi
         }
     }
 
+    public record Voice(string Id, string Name);
+
+    // List the available ElevenLabs voices (id + name) so the UI can offer a narrator picker.
+    public async Task<IReadOnlyList<Voice>> ListVoicesAsync(CancellationToken ct = default)
+    {
+        var key = ApiKey;
+        if (string.IsNullOrEmpty(key)) return [];
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.elevenlabs.io/v1/voices");
+            req.Headers.TryAddWithoutValidation("xi-api-key", key);
+            using var resp = await http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return [];
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+            if (!doc.RootElement.TryGetProperty("voices", out var voices)) return [];
+
+            return voices.EnumerateArray()
+                .Select(v => new Voice(
+                    v.GetProperty("voice_id").GetString() ?? "",
+                    v.TryGetProperty("name", out var n) ? n.GetString() ?? "" : ""))
+                .Where(v => v.Id.Length > 0)
+                .ToList();
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Could not list ElevenLabs voices");
+            return [];
+        }
+    }
+
     private async Task<string?> PickFirstVoiceAsync(string key, CancellationToken ct)
     {
         try

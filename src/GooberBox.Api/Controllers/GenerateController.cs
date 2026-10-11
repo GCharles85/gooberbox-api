@@ -149,6 +149,14 @@ public class GenerateController(
         }
     }
 
+    // GET /generate/voices — available narrator voices (id + name) for the narration picker.
+    [HttpGet("voices")]
+    public async Task<IActionResult> Voices(CancellationToken ct)
+    {
+        var voices = await tts.ListVoicesAsync(ct);
+        return Ok(voices.Select(v => new { id = v.Id, name = v.Name }));
+    }
+
     // GET /generate/jobs/{jobId} — poll a generation's status: { status: running|done|error|canceled|unknown, uploadId?, error? }.
     [HttpGet("jobs/{jobId}")]
     public IActionResult JobStatus(string jobId) => Ok(jobs.Status(jobId));

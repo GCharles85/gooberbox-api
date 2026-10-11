@@ -21,16 +21,22 @@ public class ConversationsController(GooberBoxDbContext db) : ControllerBase
 
         var mine = await db.Messages
             .Where(m => m.ConversationId != null && (m.SenderUser == me || m.ReceiverUser == me))
-            .Select(m => new { m.ConversationId, m.SenderUser, m.ReceiverUser, m.Timestamp })
+            .Select(m => new { m.ConversationId, m.MessageId, m.SenderUser, m.ReceiverUser, m.Timestamp })
             .ToListAsync();
 
         var convos = mine
             .GroupBy(m => m.ConversationId!.Value)
-            .Select(g => new
+            .Select(g =>
             {
-                conversationId = g.Key,
-                participant = g.Select(x => x.SenderUser == me ? x.ReceiverUser : x.SenderUser).First(),
-                lastMessageTime = g.Max(x => x.Timestamp),
+                var last = g.OrderByDescending(x => x.MessageId).First();
+                return new
+                {
+                    conversationId = g.Key,
+                    participant = g.Select(x => x.SenderUser == me ? x.ReceiverUser : x.SenderUser).First(),
+                    lastMessageTime = g.Max(x => x.Timestamp),
+                    lastMessageId = last.MessageId, // for client-side unread tracking
+                    lastSender = last.SenderUser,
+                };
             })
             .OrderByDescending(c => c.lastMessageTime)
             .ToList();
@@ -65,20 +71,11 @@ public class ConversationsController(GooberBoxDbContext db) : ControllerBase
         if (existing != null)
             return Ok(new { status = "success", conversationId = existing.Value, isNew = false, username = other });
 
-        await using var tx = await db.Database.BeginTransactionAsync();
+        // Create the empty conversation row; the caller sends the first real message right after, so we
+        // no longer seed a "Conversation started" message (the UI opens a draft and creates on first send).
         var convo = new Conversation();
         db.Conversations.Add(convo);
         await db.SaveChangesAsync();
-        // Seed message so the conversation appears in list queries (which derive from messages).
-        db.Messages.Add(new Message
-        {
-            ConversationId = convo.ConversationId,
-            SenderUser = me,
-            ReceiverUser = other,
-            Content = "Conversation started",
-        });
-        await db.SaveChangesAsync();
-        await tx.CommitAsync();
 
         return Ok(new { status = "success", conversationId = convo.ConversationId, isNew = true, username = other });
     }

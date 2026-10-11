@@ -65,6 +65,8 @@ builder.Services.AddHttpClient<TtsService>(c => c.Timeout = TimeSpan.FromSeconds
 builder.Services.AddHttpClient<MusicService>(c => c.Timeout = TimeSpan.FromSeconds(180));
 // Finalize + upload the mp4 to S3 and insert the items row (save_video_item).
 builder.Services.AddScoped<VideoStoreService>();
+// AI Assistant chat (OpenAI gpt-3.5-turbo).
+builder.Services.AddHttpClient<AiChatService>(c => c.Timeout = TimeSpan.FromSeconds(60));
 
 // S3 for video streaming (presigned GET redirects). Mirrors the legacy src/s3_client.php:
 // explicit ACCESS_KEY/SECRET_ACCESS_KEY env vars if present (local dev), otherwise the default

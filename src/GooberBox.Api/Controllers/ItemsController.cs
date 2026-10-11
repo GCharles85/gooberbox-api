@@ -1,3 +1,4 @@
+using Amazon.S3;
 using GooberBox.Api.Data;
 using GooberBox.Api.Models;
 using Microsoft.AspNetCore.Authorization;
@@ -8,8 +9,9 @@ namespace GooberBox.Api.Controllers;
 
 [ApiController]
 [Route("items")]
-public class ItemsController(GooberBoxDbContext db) : ControllerBase
+public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration config) : ControllerBase
 {
+    private bool IsAdmin(string user) => user == (config["Admin:Username"] ?? "bumbameal882");
     // GET /items  (via gateway: /api/items) — the community feed, most-liked first.
     // Anonymous allowed (mirrors legacy community.php); likedByMe is false when logged out.
     [HttpGet]
@@ -64,6 +66,37 @@ public class ItemsController(GooberBoxDbContext db) : ControllerBase
         db.Items.Add(item);
         await db.SaveChangesAsync();
         return Ok(new { status = "success", message = "Video saved to items table", itemId = item.Id });
+    }
+
+    // DELETE /items/{fileId} — delete a post (owner or admin). Ports delete.php deletePost:
+    // remove its comments + the items row (transaction), then the S3 object.
+    [HttpDelete("{fileId}")]
+    [Authorize]
+    public async Task<IActionResult> DeletePost(string fileId, CancellationToken ct)
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+
+        // Match by uploadId, or fall back to the filename inside Path (older rows can have null uploadId).
+        var item = await db.Items.FirstOrDefaultAsync(
+            i => i.UploadId == fileId || (i.Path != null && i.Path.Contains(fileId)), ct);
+        if (item is null) return NotFound(new { error = "Post not found" });
+        if (item.UploadedBy != me && !IsAdmin(me)) return Forbid();
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Replies -> Comments FK: clear replies on this post's comments before the comments.
+        await db.Replies.Where(r => db.Comments.Any(c => c.CommentId == r.CommentId && c.Name == fileId)).ExecuteDeleteAsync(ct);
+        await db.Comments.Where(c => c.Name == fileId).ExecuteDeleteAsync(ct);
+        await db.UserLikes.Where(l => l.UploadId == fileId).ExecuteDeleteAsync(ct);
+        await db.Items.Where(i => i.Id == item.Id).ExecuteDeleteAsync(ct);
+        await tx.CommitAsync(ct);
+
+        if (!string.IsNullOrEmpty(item.Path))
+        {
+            try { await s3.DeleteObjectAsync(config["S3:Bucket"] ?? "gooberbucketgc6788test", item.Path, ct); }
+            catch (AmazonS3Exception) { /* row is gone; S3 cleanup is best-effort */ }
+        }
+        return Ok(new { success = "Post deleted successfully" });
     }
 
     // POST /items/{fileId}/like — toggle the current user's like. Replaces legacy toggle_like.php,

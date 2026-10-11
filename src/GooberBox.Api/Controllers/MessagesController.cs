@@ -1,5 +1,6 @@
 using GooberBox.Api.Data;
 using GooberBox.Api.Models;
+using GooberBox.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -9,8 +10,57 @@ namespace GooberBox.Api.Controllers;
 [ApiController]
 [Route("messages")]
 [Authorize]
-public class MessagesController(GooberBoxDbContext db) : ControllerBase
+public class MessagesController(GooberBoxDbContext db, AiChatService ai) : ControllerBase
 {
+    private const string AiUser = "AI Assistant";
+
+    public record AiInput(string? Message);
+
+    // POST /messages/ai { message } — chat with the AI Assistant. Ports messages_ai.php + ai_agent.php:
+    // find-or-create the AI conversation, store the user message, reply via OpenAI using the last 20
+    // messages as context, store the reply (as the AI so the UI shows it left-aligned), return it.
+    [HttpPost("ai")]
+    public async Task<IActionResult> Ai([FromBody] AiInput input, CancellationToken ct)
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+        var message = input?.Message?.Trim() ?? "";
+        if (message.Length == 0) return BadRequest(new { status = "failed", message = "Missing message" });
+
+        // Find-or-create the 1:1 conversation with the AI.
+        var conversationId = await db.Messages
+            .Where(m => m.ConversationId != null &&
+                ((m.SenderUser == me && m.ReceiverUser == AiUser) || (m.SenderUser == AiUser && m.ReceiverUser == me)))
+            .Select(m => m.ConversationId)
+            .FirstOrDefaultAsync(ct);
+        if (conversationId is null)
+        {
+            var convo = new Conversation();
+            db.Conversations.Add(convo);
+            await db.SaveChangesAsync(ct);
+            conversationId = convo.ConversationId;
+        }
+
+        db.Messages.Add(new Message { ConversationId = conversationId, SenderUser = me, ReceiverUser = AiUser, Content = message });
+        await db.SaveChangesAsync(ct);
+
+        var recent = await db.Messages
+            .Where(m => m.ConversationId == conversationId)
+            .OrderByDescending(m => m.Timestamp)
+            .Take(20)
+            .Select(m => new { m.SenderUser, m.Content })
+            .ToListAsync(ct);
+        recent.Reverse();
+        var history = string.Join("\n", recent.Select(m => $"{m.SenderUser}: {m.Content}"));
+
+        var aiResponse = await ai.GenerateAsync(history, message, AiUser, ct);
+
+        db.Messages.Add(new Message { ConversationId = conversationId, SenderUser = AiUser, ReceiverUser = me, Content = aiResponse });
+        await db.SaveChangesAsync(ct);
+
+        return Ok(new { status = "success", conversationId, aiResponse });
+    }
+
     // Shape matches legacy get_messages (unix_seconds), used for both full load and polling.
     public class MessageRow
     {

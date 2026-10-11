@@ -1,0 +1,75 @@
+using GooberBox.Api.Data;
+using GooberBox.Api.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace GooberBox.Api.Controllers;
+
+// Comment-centric operations keyed by the global CommentID: delete (ports delete.php deleteComment)
+// and replies (ports post_replies.php + a list endpoint).
+[ApiController]
+[Route("comments")]
+public class CommentsController(GooberBoxDbContext db, IConfiguration config) : ControllerBase
+{
+    private bool IsAdmin(string user) => user == (config["Admin:Username"] ?? "bumbameal882");
+
+    // DELETE /comments/{commentId} — owner or admin only.
+    [HttpDelete("{commentId:int}")]
+    [Authorize]
+    public async Task<IActionResult> Delete(int commentId)
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+
+        var comment = await db.Comments.FindAsync(commentId);
+        if (comment is null) return NotFound(new { error = "Comment not found" });
+        if (comment.Username != me && !IsAdmin(me)) return Forbid();
+
+        // Replies have an FK to the comment, so remove them first.
+        await db.Replies.Where(r => r.CommentId == commentId).ExecuteDeleteAsync();
+        db.Comments.Remove(comment);
+        await db.SaveChangesAsync();
+        return Ok(new { success = "Comment deleted successfully" });
+    }
+
+    // GET /comments/{commentId}/replies — oldest first, anonymous ok.
+    [HttpGet("{commentId:int}/replies")]
+    public async Task<IActionResult> GetReplies(int commentId)
+    {
+        var replies = await db.Replies
+            .Where(r => r.CommentId == commentId)
+            .OrderBy(r => r.CreatedAt)
+            .Select(r => new { id = r.ReplyId, username = r.Username, name = r.Name, content = r.Content, createdAt = r.CreatedAt })
+            .ToListAsync();
+        return Ok(replies);
+    }
+
+    public record ReplyInput(string? Content, string? Name);
+
+    // POST /comments/{commentId}/replies — add a reply (login enforced).
+    [HttpPost("{commentId:int}/replies")]
+    [Authorize]
+    public async Task<IActionResult> AddReply(int commentId, [FromBody] ReplyInput input)
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+
+        var content = input?.Content?.Trim() ?? "";
+        if (content.Length == 0)
+            return BadRequest(new { success = false, message = "Missing comment ID or content." });
+        if (!await db.Comments.AnyAsync(c => c.CommentId == commentId))
+            return NotFound(new { success = false, message = "Comment not found" });
+
+        var reply = new Reply { CommentId = commentId, Username = me, Name = input!.Name, Content = content };
+        db.Replies.Add(reply);
+        await db.SaveChangesAsync();
+        await db.Entry(reply).ReloadAsync();
+
+        return Ok(new
+        {
+            success = true,
+            reply = new { id = reply.ReplyId, username = reply.Username, name = reply.Name, content = reply.Content, createdAt = reply.CreatedAt },
+        });
+    }
+}

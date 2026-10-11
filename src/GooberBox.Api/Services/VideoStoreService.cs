@@ -2,6 +2,7 @@ using Amazon.S3;
 using Amazon.S3.Model;
 using GooberBox.Api.Data;
 using GooberBox.Api.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace GooberBox.Api.Services;
 
@@ -55,5 +56,18 @@ public class VideoStoreService(
         await db.SaveChangesAsync(ct);
 
         return new SavedVideo(uploadId, key, item.Id);
+    }
+
+    // Roll back a just-saved video (user hit Stop right as it finished): remove the S3 object + items row.
+    // Uses no cancellation token since this is cleanup for an already-cancelled job.
+    public async Task UnsaveAsync(SavedVideo saved)
+    {
+        try { await db.Items.Where(i => i.Id == saved.ItemId).ExecuteDeleteAsync(); }
+        catch (Exception e) { logger.LogWarning(e, "Unsave: could not delete items row {ItemId}", saved.ItemId); }
+
+        try { await s3.DeleteObjectAsync(Bucket, saved.Path); }
+        catch (Exception e) { logger.LogWarning(e, "Unsave: could not delete S3 object {Key}", saved.Path); }
+
+        logger.LogInformation("Rolled back canceled save {UploadId}", saved.UploadId);
     }
 }

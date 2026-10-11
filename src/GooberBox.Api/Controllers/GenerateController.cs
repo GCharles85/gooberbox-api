@@ -122,7 +122,15 @@ public class GenerateController(
 
             if (input.Save)
             {
-                var saved = await videoStore.SaveAsync(final, me, prompt, ct);
+                // Don't interrupt the save itself (so it can't leave a half-uploaded object); instead, if
+                // Stop landed during it, roll the save back — remove it from S3 + the feed.
+                var saved = await videoStore.SaveAsync(final, me, prompt, CancellationToken.None);
+                if (ct.IsCancellationRequested)
+                {
+                    await videoStore.UnsaveAsync(saved);
+                    jobs.MarkCanceled(jobId);
+                    return StatusCode(499, new { status = "canceled", jobId });
+                }
                 jobs.Complete(jobId, saved.UploadId);
                 return Ok(new { status = "success", jobId, uploadId = saved.UploadId, path = saved.Path, itemId = saved.ItemId });
             }

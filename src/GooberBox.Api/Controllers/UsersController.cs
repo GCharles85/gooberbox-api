@@ -42,14 +42,21 @@ public class UsersController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         var me = User.FindFirst("sub")?.Value ?? "";
         if (string.IsNullOrEmpty(me)) return Unauthorized();
 
+        var myItems = await db.Items.Where(i => i.UploadedBy == me && i.UploadId != null)
+            .Select(i => i.UploadId!).ToListAsync(ct);
         var paths = await db.Items.Where(i => i.UploadedBy == me && i.Path != null).Select(i => i.Path!).ToListAsync(ct);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Order matters (FKs): replies -> comments, messages -> users, user_ai_settings -> users.
-        await db.Replies.Where(r => r.Username == me || db.Comments.Any(c => c.CommentId == r.CommentId && c.Username == me)).ExecuteDeleteAsync(ct);
-        await db.Comments.Where(c => c.Username == me).ExecuteDeleteAsync(ct);
+        // Remove the user's own content AND everything attached to the user's posts (others' comments,
+        // replies on those comments, and likes) so deleting an account leaves no orphans.
+        await db.Replies.Where(r =>
+            r.Username == me ||
+            db.Comments.Any(c => c.CommentId == r.CommentId && (c.Username == me || (c.Name != null && myItems.Contains(c.Name)))))
+            .ExecuteDeleteAsync(ct);
+        await db.Comments.Where(c => c.Username == me || (c.Name != null && myItems.Contains(c.Name))).ExecuteDeleteAsync(ct);
         await db.Messages.Where(m => m.SenderUser == me || m.ReceiverUser == me).ExecuteDeleteAsync(ct);
-        await db.UserLikes.Where(l => l.Username == me).ExecuteDeleteAsync(ct);
+        await db.UserLikes.Where(l => l.Username == me || myItems.Contains(l.UploadId)).ExecuteDeleteAsync(ct);
         await db.Items.Where(i => i.UploadedBy == me).ExecuteDeleteAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM user_ai_settings WHERE user_id = {me}", ct);
         await db.Users.Where(u => u.Username == me).ExecuteDeleteAsync(ct);

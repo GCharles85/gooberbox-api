@@ -13,7 +13,9 @@ public class GenerateController(
     FfmpegService ffmpeg,
     TtsService tts,
     MusicService music,
-    VideoStoreService videoStore) : ControllerBase
+    VideoStoreService videoStore,
+    GenerationJobs jobs,
+    ILogger<GenerateController> logger) : ControllerBase
 {
     // GET /generate/selftest — confirm ffmpeg is present and the clip+concat path works end to end,
     // using blank frames (no OpenAI key / credits). Also the prod check that ffmpeg is on the box.
@@ -55,26 +57,34 @@ public class GenerateController(
     }
 
     public record VideoInput(
-        string? Prompt, int NumScenes = 0, bool Voice = true, bool Music = false,
-        string? VoiceId = null, bool Save = false, string? MusicPrompt = null, string? NarrationPrompt = null);
+        string? Prompt, int NumScenes = 0, bool Voice = true, bool Music = false, string? VoiceId = null,
+        bool Save = false, string? MusicPrompt = null, string? NarrationPrompt = null, string? JobId = null);
 
-    // POST /generate/video { prompt, numScenes?, voice?, music?, voiceId?, musicPrompt?, narrationPrompt?, save? }:
+    // POST /generate/video { prompt, numScenes?, voice?, music?, voiceId?, musicPrompt?, narrationPrompt?, save?, jobId? }:
     // prompt -> scenes (gpt-4) -> image per scene (gpt-image-2) -> optional narration (ElevenLabs) +
-    // optional music (Stability) -> clip per scene with audio -> concat -> (save: S3 + items row). Returns the mp4
-    // (or {uploadId,path,itemId} when save).
+    // optional music (Stability) -> clip per scene with audio -> concat -> (save: S3 + items row).
+    // Runs under a registry token (NOT the request connection) so it survives a client reload and can be
+    // cancelled via /generate/jobs/{jobId}/stop; poll /generate/jobs/{jobId} for status. See migration/video-generation.md.
     [HttpPost("video")]
-    public async Task<IActionResult> Video([FromBody] VideoInput input, CancellationToken ct)
+    public async Task<IActionResult> Video([FromBody] VideoInput input)
     {
         var prompt = input?.Prompt?.Trim() ?? "";
         if (prompt.Length == 0) return BadRequest(new { error = "prompt required" });
 
-        var breakdown = await sceneBreakdown.GenerateAsync(prompt, Math.Max(0, input!.NumScenes), input.NarrationPrompt, ct);
-        if (breakdown.Scenes.Count == 0)
-            return UnprocessableEntity(new { error = "no scenes produced (is OPENAI_API_KEY set?)" });
+        var me = User.FindFirst("sub")?.Value ?? "anonymous";
+        var jobId = string.IsNullOrWhiteSpace(input!.JobId) ? Guid.NewGuid().ToString("N") : input.JobId!.Trim();
+        var ct = jobs.Register(jobId);
 
         var dir = Path.Combine(Path.GetTempPath(), "gooberbox-video", Guid.NewGuid().ToString("N"));
         try
         {
+            var breakdown = await sceneBreakdown.GenerateAsync(prompt, Math.Max(0, input.NumScenes), input.NarrationPrompt, ct);
+            if (breakdown.Scenes.Count == 0)
+            {
+                jobs.Fail(jobId, "no scenes produced");
+                return UnprocessableEntity(new { jobId, error = "no scenes produced (is OPENAI_API_KEY set?)" });
+            }
+
             Directory.CreateDirectory(dir);
 
             // One shared music track (sized to the whole video) if requested and the key is set.
@@ -103,26 +113,49 @@ public class GenerateController(
                 clipScenes.Add((images[0], scene.Duration, voicePath));
             }
             if (clipScenes.Count == 0)
-                return UnprocessableEntity(new { error = "no images produced" });
+            {
+                jobs.Fail(jobId, "no images produced");
+                return UnprocessableEntity(new { jobId, error = "no images produced" });
+            }
 
             var final = await ffmpeg.BuildVideoWithAudioAsync(clipScenes, musicPath, dir, ct);
 
-            // Save to the feed: finalize + upload to S3 + insert the items row.
             if (input.Save)
             {
-                var me = User.FindFirst("sub")?.Value ?? "anonymous";
                 var saved = await videoStore.SaveAsync(final, me, prompt, ct);
-                return Ok(new { status = "success", uploadId = saved.UploadId, path = saved.Path, itemId = saved.ItemId });
+                jobs.Complete(jobId, saved.UploadId);
+                return Ok(new { status = "success", jobId, uploadId = saved.UploadId, path = saved.Path, itemId = saved.ItemId });
             }
 
             var bytes = await System.IO.File.ReadAllBytesAsync(final, ct);
+            jobs.Complete(jobId, "");
             return File(bytes, "video/mp4", "video.mp4");
+        }
+        catch (OperationCanceledException)
+        {
+            jobs.MarkCanceled(jobId);
+            logger.LogInformation("Generation {JobId} canceled", jobId);
+            return StatusCode(499, new { status = "canceled", jobId });
+        }
+        catch (Exception e)
+        {
+            jobs.Fail(jobId, e.Message);
+            logger.LogError(e, "Generation {JobId} failed", jobId);
+            return StatusCode(500, new { status = "error", jobId, error = e.Message });
         }
         finally
         {
             try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
         }
     }
+
+    // GET /generate/jobs/{jobId} — poll a generation's status: { status: running|done|error|canceled|unknown, uploadId?, error? }.
+    [HttpGet("jobs/{jobId}")]
+    public IActionResult JobStatus(string jobId) => Ok(jobs.Status(jobId));
+
+    // POST /generate/jobs/{jobId}/stop — cancel a running generation (also kills its ffmpeg process).
+    [HttpPost("jobs/{jobId}/stop")]
+    public IActionResult StopJob(string jobId) => Ok(new { stopped = jobs.Cancel(jobId) });
 
     public record ScenesInput(string? Prompt, int NumScenes = 0, string? NarrationPrompt = null);
 

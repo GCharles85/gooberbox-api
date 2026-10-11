@@ -86,6 +86,8 @@ builder.Services.AddHttpClient<TtsService>(c => c.Timeout = TimeSpan.FromSeconds
 builder.Services.AddHttpClient<MusicService>(c => c.Timeout = TimeSpan.FromSeconds(180));
 // Finalize + upload the mp4 to S3 and insert the items row (save_video_item).
 builder.Services.AddScoped<VideoStoreService>();
+// Tracks in-flight generations so they survive client reloads and can be cancelled (Tier A).
+builder.Services.AddSingleton<GenerationJobs>();
 
 // S3 for video streaming (presigned GET redirects). Mirrors the legacy src/s3_client.php:
 // explicit ACCESS_KEY/SECRET_ACCESS_KEY env vars if present (local dev), otherwise the default

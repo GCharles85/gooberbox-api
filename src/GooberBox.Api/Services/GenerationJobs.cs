@@ -13,6 +13,8 @@ public class GenerationJobs(IHostApplicationLifetime lifetime)
     private sealed record Entry(CancellationTokenSource Cts, State Status, string? UploadId, string? Error, DateTime Updated);
 
     private readonly ConcurrentDictionary<string, Entry> _jobs = new();
+    // Cancels requested before the job was registered (Stop can arrive before the generation POST does).
+    private readonly ConcurrentDictionary<string, byte> _pendingCancel = new();
     private static readonly TimeSpan MaxDuration = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan RetainFinished = TimeSpan.FromMinutes(15);
 
@@ -25,6 +27,8 @@ public class GenerationJobs(IHostApplicationLifetime lifetime)
         cts.CancelAfter(MaxDuration);
         if (_jobs.TryRemove(jobId, out var old)) old.Cts.Dispose();
         _jobs[jobId] = new Entry(cts, State.Running, null, null, DateTime.UtcNow);
+        // Honour a Stop that arrived before this registration.
+        if (_pendingCancel.TryRemove(jobId, out _)) { try { cts.Cancel(); } catch { } }
         return cts.Token;
     }
 
@@ -37,11 +41,16 @@ public class GenerationJobs(IHostApplicationLifetime lifetime)
     public void MarkCanceled(string jobId) =>
         Update(jobId, e => e with { Status = State.Canceled, Updated = DateTime.UtcNow });
 
-    // Cancel a running job (cancels its token, which also kills the ffmpeg process). Returns whether found.
+    // Cancel a job. If it hasn't registered yet (Stop raced ahead of the generation request), record
+    // the intent so Register cancels it immediately. Returns true (the stop was accepted either way).
     public bool Cancel(string jobId)
     {
-        if (!_jobs.TryGetValue(jobId, out var e)) return false;
-        try { e.Cts.Cancel(); } catch { /* already disposed */ }
+        if (_jobs.TryGetValue(jobId, out var e))
+        {
+            try { e.Cts.Cancel(); } catch { /* already disposed */ }
+            return true;
+        }
+        _pendingCancel[jobId] = 1;
         return true;
     }
 

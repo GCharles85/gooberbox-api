@@ -154,7 +154,7 @@ public class GenerateController(
     public async Task<IActionResult> Voices(CancellationToken ct)
     {
         var voices = await tts.ListVoicesAsync(ct);
-        return Ok(voices.Select(v => new { id = v.Id, name = v.Name }));
+        return Ok(voices.Select(v => new { id = v.Id, name = v.Name, description = v.Description }));
     }
 
     // GET /generate/jobs/{jobId} — poll a generation's status: { status: running|done|error|canceled|unknown, uploadId?, error? }.

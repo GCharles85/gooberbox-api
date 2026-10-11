@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace GooberBox.Api.Services;
 
@@ -55,9 +56,22 @@ public class TtsService(HttpClient http, IConfiguration config, ILogger<TtsServi
         }
     }
 
-    public record Voice(string Id, string Name);
+    public record Voice(string Id, string Name, string Description);
 
-    // List the available ElevenLabs voices (id + name) so the UI can offer a narrator picker.
+    private static readonly Regex UrlRegex = new(@"\b(?:https?://|www\.)\S+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
+
+    // Clean voice text for display: drop URLs and control chars, collapse whitespace, cap length.
+    private static string Sanitize(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        var cleaned = UrlRegex.Replace(text, "");
+        cleaned = new string(cleaned.Where(c => !char.IsControl(c)).ToArray());
+        cleaned = WhitespaceRegex.Replace(cleaned, " ").Trim(' ', '-', '–', '—', ',', '.', ';', ':');
+        return cleaned.Length > 140 ? cleaned[..140].TrimEnd() + "…" : cleaned;
+    }
+
+    // List the available ElevenLabs voices (id, name, sanitized description) for the narrator picker.
     public async Task<IReadOnlyList<Voice>> ListVoicesAsync(CancellationToken ct = default)
     {
         var key = ApiKey;
@@ -74,9 +88,13 @@ public class TtsService(HttpClient http, IConfiguration config, ILogger<TtsServi
             if (!doc.RootElement.TryGetProperty("voices", out var voices)) return [];
 
             return voices.EnumerateArray()
-                .Select(v => new Voice(
-                    v.GetProperty("voice_id").GetString() ?? "",
-                    v.TryGetProperty("name", out var n) ? n.GetString() ?? "" : ""))
+                .Select(v =>
+                {
+                    var id = v.GetProperty("voice_id").GetString() ?? "";
+                    var name = Sanitize(v.TryGetProperty("name", out var n) ? n.GetString() : "");
+                    var desc = Sanitize(v.TryGetProperty("description", out var d) ? d.GetString() : "");
+                    return new Voice(id, name.Length > 0 ? name : id, desc.Length > 0 ? desc : "description not available");
+                })
                 .Where(v => v.Id.Length > 0)
                 .ToList();
         }

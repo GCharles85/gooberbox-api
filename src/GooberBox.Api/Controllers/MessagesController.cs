@@ -46,7 +46,9 @@ public class MessagesController(GooberBoxDbContext db) : ControllerBase
     public record SendInput(int ConversationId, string? ReceiverUser, string? Content);
 
     // POST /messages — send a message. Sender is the JWT user (legacy trusted a client-supplied
-    // sender_user). Replaces send_message.php; returns the created message.
+    // sender_user). Replaces send_message.php; returns the created message + its conversationId.
+    // If ConversationId <= 0 this is the first message of a new chat: the conversation is found-or-created
+    // together with the message in one transaction, so no empty conversation row is ever left behind.
     [HttpPost]
     public async Task<IActionResult> Send([FromBody] SendInput input)
     {
@@ -55,25 +57,42 @@ public class MessagesController(GooberBoxDbContext db) : ControllerBase
 
         var receiver = input?.ReceiverUser?.Trim() ?? "";
         var content = input?.Content ?? "";
-        if (input is null || input.ConversationId <= 0 || receiver.Length == 0 || content.Trim().Length == 0)
+        if (input is null || receiver.Length == 0 || content.Trim().Length == 0)
             return BadRequest(new { status = "failed", message = "Missing required data" });
 
-        var msg = new Message
+        var conversationId = input.ConversationId;
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        if (conversationId <= 0)
         {
-            ConversationId = input.ConversationId,
-            SenderUser = me,
-            ReceiverUser = receiver,
-            Content = content,
-        };
+            if (!await db.Users.AnyAsync(u => u.Username == receiver))
+                return NotFound(new { status = "failed", message = "User not found" });
+
+            // Reuse an existing 1:1 conversation if one exists; otherwise create it now (with the message).
+            conversationId = await db.Messages
+                .Where(m => m.ConversationId != null &&
+                    ((m.SenderUser == me && m.ReceiverUser == receiver) || (m.SenderUser == receiver && m.ReceiverUser == me)))
+                .Select(m => m.ConversationId!.Value)
+                .FirstOrDefaultAsync();
+            if (conversationId == 0)
+            {
+                var convo = new Conversation();
+                db.Conversations.Add(convo);
+                await db.SaveChangesAsync();
+                conversationId = convo.ConversationId;
+            }
+        }
+
+        var msg = new Message { ConversationId = conversationId, SenderUser = me, ReceiverUser = receiver, Content = content };
         db.Messages.Add(msg);
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
 
-        // Return the saved row with the same unixSeconds formula as GET.
         var saved = await db.Database.SqlQuery<MessageRow>($@"
             SELECT message_id AS MessageId, content AS Content, sender_user AS Sender,
                    UNIX_TIMESTAMP(timestamp) AS UnixSeconds
             FROM messages WHERE message_id = {msg.MessageId}").FirstAsync();
 
-        return StatusCode(201, saved);
+        return StatusCode(201, new { saved.MessageId, saved.Content, saved.Sender, saved.UnixSeconds, conversationId });
     }
 }

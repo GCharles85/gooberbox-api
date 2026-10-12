@@ -39,6 +39,33 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         return Ok(feed);
     }
 
+    // GET /items/mine — the current user's own posts + profile stats (post count, total likes).
+    [HttpGet("mine")]
+    [Authorize]
+    public async Task<IActionResult> Mine()
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+
+        var liked = (await db.UserLikes.Where(l => l.Username == me).Select(l => l.UploadId).ToListAsync()).ToHashSet();
+        var items = await db.Items
+            .Where(i => i.UploadId != null && i.UploadedBy == me)
+            .OrderByDescending(i => i.Likes)
+            .Select(i => new { i.UploadId, i.Path, i.Likes, i.UploadedBy })
+            .ToListAsync();
+
+        var posts = items.Select(i => new
+        {
+            fileId = i.UploadId,
+            path = i.Path,
+            likes = i.Likes,
+            uploadedBy = i.UploadedBy,
+            likedByMe = liked.Contains(i.UploadId!),
+        }).ToList();
+
+        return Ok(new { postCount = posts.Count, totalLikes = posts.Sum(p => p.likes), posts });
+    }
+
     public record SaveItemInput(string? Name, string? Path, string? UploadId, string? Keywords, string? Description);
 
     // POST /items — insert an items row (uploaded_by = the JWT user). Ports save_video_item.php's DB

@@ -131,12 +131,27 @@ builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
+// Behind CloudFront in prod the SPA calls /api/*; strip that one prefix so the same bare controller
+// routes (/auth, /items, /generate…) serve both the local YARP gateway (which already rewrites) and
+// prod CloudFront without a separate rewrite layer. Requests without /api (EB health checks, direct
+// calls) pass through unchanged.
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/api", out var rest))
+        context.Request.Path = rest.HasValue ? rest : "/";
+    await next();
+});
+
 // One concise line per HTTP request (method, path, status, elapsed) instead of the framework's verbose logs.
 app.UseSerilogRequestLogging();
 
 if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 
+// Explicit UseRouting so the /api-strip middleware above runs BEFORE route matching. Without this,
+// WebApplication auto-inserts routing at the very start of the pipeline — it would match the original
+// /api/... path (no endpoint → 404) before the rewrite ever ran.
+app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
 

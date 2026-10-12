@@ -9,9 +9,12 @@ namespace GooberBox.Api.Controllers;
 
 [ApiController]
 [Route("auth")]
-public class AuthController(GooberBoxDbContext db, JwtService jwt) : ControllerBase
+public class AuthController(GooberBoxDbContext db, JwtService jwt, IWebHostEnvironment env) : ControllerBase
 {
     public const string CookieName = "gb_auth";
+
+    // Secure cookies everywhere except local http dev — prod is served over HTTPS (CloudFront).
+    private bool SecureCookie => !env.IsDevelopment();
 
     public record Credentials(string Username, string Password);
 
@@ -64,7 +67,14 @@ public class AuthController(GooberBoxDbContext db, JwtService jwt) : ControllerB
     [HttpPost("logout")]
     public IActionResult Logout()
     {
-        Response.Cookies.Delete(CookieName);
+        // Match the attributes the cookie was set with, so the browser actually clears it.
+        Response.Cookies.Delete(CookieName, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = SecureCookie,
+            SameSite = SameSiteMode.Lax,
+            Path = "/",
+        });
         return Ok(new { ok = true });
     }
 
@@ -74,7 +84,7 @@ public class AuthController(GooberBoxDbContext db, JwtService jwt) : ControllerB
         Response.Cookies.Append(CookieName, token, new CookieOptions
         {
             HttpOnly = true,
-            Secure = false,                 // dev is http; set true in prod (HTTPS)
+            Secure = SecureCookie,
             SameSite = SameSiteMode.Lax,
             Expires = expiresUtc,
             Path = "/",

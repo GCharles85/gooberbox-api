@@ -9,7 +9,7 @@ namespace GooberBox.Api.Controllers;
 [ApiController]
 [Route("users")]
 [Authorize]
-public class UsersController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration config) : ControllerBase
+public class UsersController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration config, IWebHostEnvironment env) : ControllerBase
 {
     // GET /users/search?term=...   (via gateway: /api/users/search)
     // Replaces legacy api/search_users.php. Returns a JSON array of matching usernames,
@@ -68,7 +68,13 @@ public class UsersController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
             try { await s3.DeleteObjectAsync(bucket, path, ct); } catch (AmazonS3Exception) { /* best effort */ }
         }
 
-        Response.Cookies.Delete("gb_auth");
+        Response.Cookies.Delete("gb_auth", new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = !env.IsDevelopment(),
+            SameSite = SameSiteMode.Lax,
+            Path = "/",
+        });
         return Ok(new { success = true, logout = true });
     }
 }

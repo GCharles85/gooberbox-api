@@ -72,4 +72,24 @@ public class CommentsController(GooberBoxDbContext db, IConfiguration config) : 
             reply = new { id = reply.ReplyId, username = reply.Username, name = reply.Name, content = reply.Content, createdAt = reply.CreatedAt },
         });
     }
+
+    // DELETE /comments/{commentId}/replies/{replyId} — the reply's author, the parent comment's owner,
+    // or an admin can delete it.
+    [HttpDelete("{commentId:int}/replies/{replyId:int}")]
+    [Authorize]
+    public async Task<IActionResult> DeleteReply(int commentId, int replyId)
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+
+        var reply = await db.Replies.FirstOrDefaultAsync(r => r.ReplyId == replyId);
+        if (reply is null) return NotFound(new { error = "Reply not found" });
+
+        var parentOwner = await db.Comments.Where(c => c.CommentId == reply.CommentId).Select(c => c.Username).FirstOrDefaultAsync();
+        if (reply.Username != me && parentOwner != me && !IsAdmin(me)) return Forbid();
+
+        db.Replies.Remove(reply);
+        await db.SaveChangesAsync();
+        return Ok(new { success = "Reply deleted successfully" });
+    }
 }

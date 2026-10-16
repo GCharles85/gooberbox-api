@@ -90,6 +90,8 @@ builder.Services.AddScoped<VideoStoreService>();
 builder.Services.AddSingleton<GenerationJobs>();
 // Sends the profile "Contact GooberBox" request/feedback emails via Gmail SMTP.
 builder.Services.AddSingleton<EmailService>();
+// Issues/verifies stateless password-reset tokens (no DB table).
+builder.Services.AddSingleton<PasswordResetService>();
 
 // S3 for video streaming (presigned GET redirects). Mirrors the legacy src/s3_client.php:
 // explicit ACCESS_KEY/SECRET_ACCESS_KEY env vars if present (local dev), otherwise the default

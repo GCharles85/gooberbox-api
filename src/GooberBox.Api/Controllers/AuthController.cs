@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using GooberBox.Api.Data;
 using GooberBox.Api.Models;
 using GooberBox.Api.Services;
@@ -9,14 +10,21 @@ namespace GooberBox.Api.Controllers;
 
 [ApiController]
 [Route("auth")]
-public class AuthController(GooberBoxDbContext db, JwtService jwt, IWebHostEnvironment env) : ControllerBase
+public class AuthController(
+    GooberBoxDbContext db,
+    JwtService jwt,
+    IWebHostEnvironment env,
+    EmailService email,
+    PasswordResetService reset,
+    IConfiguration config,
+    ILogger<AuthController> logger) : ControllerBase
 {
     public const string CookieName = "gb_auth";
 
     // Secure cookies everywhere except local http dev — prod is served over HTTPS (CloudFront).
     private bool SecureCookie => !env.IsDevelopment();
 
-    public record Credentials(string Username, string Password);
+    public record Credentials(string Username, string Password, string? Email = null);
 
     // POST /auth/login  (via gateway: /api/auth/login)
     [HttpPost("login")]
@@ -30,10 +38,10 @@ public class AuthController(GooberBoxDbContext db, JwtService jwt, IWebHostEnvir
             return Unauthorized(new { error = "Invalid username or password" });
         }
         IssueCookie(user);
-        return Ok(new { username = user.Username, role = user.Role });
+        return Ok(new { username = user.Username, role = user.Role, email = user.Email });
     }
 
-    // POST /auth/register
+    // POST /auth/register — email is optional (needed only for password reset later).
     [HttpPost("register")]
     public async Task<IActionResult> Register([FromBody] Credentials c)
     {
@@ -44,26 +52,115 @@ public class AuthController(GooberBoxDbContext db, JwtService jwt, IWebHostEnvir
         if (await db.Users.AnyAsync(u => u.Username == c.Username))
             return Conflict(new { error = "Username already taken" });
 
+        var emailAddr = NormalizeEmail(c.Email);
+        if (emailAddr is not null)
+        {
+            if (!IsValidEmail(emailAddr)) return BadRequest(new { error = "That email address doesn't look valid." });
+            if (await db.Users.AnyAsync(u => u.Email == emailAddr)) return Conflict(new { error = "That email is already in use." });
+        }
+
         var user = new User
         {
             Username = c.Username,
             PasswordHash = BCrypt.Net.BCrypt.HashPassword(c.Password), // bcrypt, compatible with PHP password_verify
             Role = "user",
+            Email = emailAddr,
         };
         db.Users.Add(user);
         await db.SaveChangesAsync();
         IssueCookie(user);
-        return Ok(new { username = user.Username, role = user.Role });
+        return Ok(new { username = user.Username, role = user.Role, email = user.Email });
     }
 
-    // GET /auth/me — who am I (reads the JWT cookie)
+    // GET /auth/me — who am I (reads the JWT cookie, plus the current email from the DB)
     [HttpGet("me")]
     [Authorize]
-    public IActionResult Me() => Ok(new
+    public async Task<IActionResult> Me()
     {
-        username = User.FindFirst("sub")?.Value,
-        role = User.FindFirst("role")?.Value,
-    });
+        var username = User.FindFirst("sub")?.Value;
+        var email = username is null
+            ? null
+            : await db.Users.Where(u => u.Username == username).Select(u => u.Email).FirstOrDefaultAsync();
+        return Ok(new { username, role = User.FindFirst("role")?.Value, email });
+    }
+
+    public record EmailInput(string? Email);
+
+    // PATCH /auth/email — set, change, or clear the current user's email (blank/null clears it).
+    [HttpPatch("email")]
+    [Authorize]
+    public async Task<IActionResult> UpdateEmail([FromBody] EmailInput input)
+    {
+        var username = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(username)) return Unauthorized();
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Username == username);
+        if (user is null) return Unauthorized();
+
+        var emailAddr = NormalizeEmail(input?.Email);
+        if (emailAddr is not null)
+        {
+            if (!IsValidEmail(emailAddr)) return BadRequest(new { error = "That email address doesn't look valid." });
+            if (await db.Users.AnyAsync(u => u.Email == emailAddr && u.UserId != user.UserId))
+                return Conflict(new { error = "That email is already in use." });
+        }
+        user.Email = emailAddr;
+        await db.SaveChangesAsync();
+        return Ok(new { email = user.Email });
+    }
+
+    public record ForgotInput(string? Identifier);
+
+    // POST /auth/forgot — take a username OR email; if it matches an account that has an email on file,
+    // send a reset link there. ALWAYS returns the same response so it can't be used to probe which
+    // usernames/emails exist.
+    [HttpPost("forgot")]
+    public async Task<IActionResult> Forgot([FromBody] ForgotInput input, CancellationToken ct)
+    {
+        var id = (input?.Identifier ?? "").Trim();
+        if (id.Length > 0)
+        {
+            var idLower = id.ToLowerInvariant();
+            var user = await db.Users.FirstOrDefaultAsync(
+                u => u.Username == id || (u.Email != null && u.Email == idLower), ct);
+            if (user is not null && !string.IsNullOrEmpty(user.Email))
+            {
+                var token = reset.Issue(user);
+                var baseUrl = (config["App:BaseUrl"] ?? "https://gooberboks.com").TrimEnd('/');
+                var link = $"{baseUrl}/reset?token={Uri.EscapeDataString(token)}";
+                // Dev-only: surface the link in the logs so reset can be tested without the mailbox.
+                if (env.IsDevelopment())
+                    logger.LogInformation("DEV password-reset link for {User}: {Link}", user.Username, link);
+                try { await email.SendPasswordResetAsync(user.Email!, user.Username, link, ct); }
+                catch (Exception ex) { logger.LogError(ex, "Password-reset email failed for {User}", user.Username); }
+            }
+        }
+        return Ok(new { ok = true });
+    }
+
+    public record ResetInput(string? Token, string? Password);
+
+    // POST /auth/reset — verify the token (signature + 10-min expiry, bound to the current hash), enforce
+    // the password policy, set the new hash. No auto-login; the client returns the user to /login.
+    [HttpPost("reset")]
+    public async Task<IActionResult> Reset([FromBody] ResetInput input)
+    {
+        const string invalid = "This reset link is invalid or has expired.";
+        var parsed = reset.Read(input?.Token);
+        if (parsed is null) return BadRequest(new { error = invalid });
+        var (userId, exp, sig) = parsed.Value;
+        if (reset.IsExpired(exp)) return BadRequest(new { error = invalid });
+
+        var user = await db.Users.FirstOrDefaultAsync(u => u.UserId == userId);
+        if (user is null || !reset.Verify(userId, exp, sig, user.PasswordHash))
+            return BadRequest(new { error = invalid });
+
+        var pwError = ValidatePassword(input?.Password ?? "");
+        if (pwError is not null) return BadRequest(new { error = pwError });
+
+        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(input!.Password);
+        await db.SaveChangesAsync();
+        return Ok(new { ok = true });
+    }
 
     // POST /auth/logout
     [HttpPost("logout")]
@@ -80,7 +177,17 @@ public class AuthController(GooberBoxDbContext db, JwtService jwt, IWebHostEnvir
         return Ok(new { ok = true });
     }
 
-    // Strong-password policy, enforced on registration only (existing users keep their hashes).
+    private static string? NormalizeEmail(string? raw)
+    {
+        var e = raw?.Trim().ToLowerInvariant();
+        return string.IsNullOrEmpty(e) ? null : e;
+    }
+
+    // Permissive format check: something@something.tld with no spaces. Real validation is deliverability,
+    // which only sending can confirm.
+    private static bool IsValidEmail(string email) => Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]+$");
+
+    // Strong-password policy, enforced on registration and reset (existing users keep their hashes at login).
     // Returns null if OK, otherwise the first failed rule as a user-facing message.
     //
     // ASCII-only character classes, matching the frontend regexes EXACTLY (passwordChecks in App.tsx):

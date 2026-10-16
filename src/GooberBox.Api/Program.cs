@@ -88,6 +88,8 @@ builder.Services.AddHttpClient<MusicService>(c => c.Timeout = TimeSpan.FromSecon
 builder.Services.AddScoped<VideoStoreService>();
 // Tracks in-flight generations so they survive client reloads and can be cancelled (Tier A).
 builder.Services.AddSingleton<GenerationJobs>();
+// Sends the profile "Contact GooberBox" request/feedback emails via Gmail SMTP.
+builder.Services.AddSingleton<EmailService>();
 
 // S3 for video streaming (presigned GET redirects). Mirrors the legacy src/s3_client.php:
 // explicit ACCESS_KEY/SECRET_ACCESS_KEY env vars if present (local dev), otherwise the default

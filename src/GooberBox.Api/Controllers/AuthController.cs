@@ -16,6 +16,7 @@ public class AuthController(
     IWebHostEnvironment env,
     EmailService email,
     PasswordResetService reset,
+    TextModerationService moderation,
     IConfiguration config,
     ILogger<AuthController> logger) : ControllerBase
 {
@@ -56,6 +57,7 @@ public class AuthController(
         if (emailAddr is not null)
         {
             if (!IsValidEmail(emailAddr)) return BadRequest(new { error = "That email address doesn't look valid." });
+            if (EmailHasProfanity(emailAddr)) return BadRequest(new { error = TextModerationService.Warning, reason = "language" });
             if (await db.Users.AnyAsync(u => u.Email == emailAddr)) return Conflict(new { error = "That email is already in use." });
         }
 
@@ -100,6 +102,7 @@ public class AuthController(
         if (emailAddr is not null)
         {
             if (!IsValidEmail(emailAddr)) return BadRequest(new { error = "That email address doesn't look valid." });
+            if (EmailHasProfanity(emailAddr)) return BadRequest(new { error = TextModerationService.Warning, reason = "language" });
             if (await db.Users.AnyAsync(u => u.Email == emailAddr && u.UserId != user.UserId))
                 return Conflict(new { error = "That email is already in use." });
         }
@@ -186,6 +189,12 @@ public class AuthController(
     // Permissive format check: something@something.tld with no spaces. Real validation is deliverability,
     // which only sending can confirm.
     private static bool IsValidEmail(string email) => Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]+$");
+
+    // Screen an email for profanity. The separators (@ . _ - +) become spaces so the moderation filter
+    // sees the local part as word tokens (catches "foul.word@…" and standalone foul words); profanity
+    // concatenated into one token can still slip, the same deterrent limit as elsewhere.
+    private bool EmailHasProfanity(string email) =>
+        moderation.Check(email.Replace('@', ' ').Replace('.', ' ').Replace('_', ' ').Replace('-', ' ').Replace('+', ' ')).Flagged;
 
     // Strong-password policy, enforced on registration and reset (existing users keep their hashes at login).
     // Returns null if OK, otherwise the first failed rule as a user-facing message.

@@ -12,7 +12,7 @@ public record ModerationResult(bool Flagged, string? Term = null);
 public class TextModerationService
 {
     // Shown to the user on a hit (never echoes the matched word).
-    public const string Warning = "That contains language we don't allow here — please edit and try again.";
+    public const string Warning = "That contains language we don't allow here. Please edit and try again.";
 
     private static readonly Dictionary<char, char> Leet = new()
     {

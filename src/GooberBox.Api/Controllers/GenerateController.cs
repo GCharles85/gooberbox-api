@@ -15,6 +15,7 @@ public class GenerateController(
     MusicService music,
     VideoStoreService videoStore,
     GenerationJobs jobs,
+    TextModerationService moderation,
     ILogger<GenerateController> logger) : ControllerBase
 {
     // GET /generate/selftest — confirm ffmpeg is present and the clip+concat path works end to end,
@@ -70,6 +71,11 @@ public class GenerateController(
     {
         var prompt = input?.Prompt?.Trim() ?? "";
         if (prompt.Length == 0) return BadRequest(new { error = "prompt required" });
+
+        // Screen the prompt + optional narration/music prompts before spending any external API call.
+        foreach (var t in new[] { input!.Prompt, input.NarrationPrompt, input.MusicPrompt })
+            if (moderation.Check(t).Flagged)
+                return BadRequest(new { error = TextModerationService.Warning, reason = "language" });
 
         var me = User.FindFirst("sub")?.Value ?? "anonymous";
         var jobId = string.IsNullOrWhiteSpace(input!.JobId) ? Guid.NewGuid().ToString("N") : input.JobId!.Trim();

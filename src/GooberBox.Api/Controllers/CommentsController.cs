@@ -1,5 +1,6 @@
 using GooberBox.Api.Data;
 using GooberBox.Api.Models;
+using GooberBox.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -10,7 +11,7 @@ namespace GooberBox.Api.Controllers;
 // and replies (ports post_replies.php + a list endpoint).
 [ApiController]
 [Route("comments")]
-public class CommentsController(GooberBoxDbContext db, IConfiguration config) : ControllerBase
+public class CommentsController(GooberBoxDbContext db, IConfiguration config, TextModerationService moderation) : ControllerBase
 {
     private bool IsAdmin(string user) => user == (config["Admin:Username"] ?? "bumbameal882");
 
@@ -58,6 +59,8 @@ public class CommentsController(GooberBoxDbContext db, IConfiguration config) : 
         var content = input?.Content?.Trim() ?? "";
         if (content.Length == 0)
             return BadRequest(new { success = false, message = "Missing comment ID or content." });
+        if (moderation.Check(content).Flagged)
+            return BadRequest(new { error = TextModerationService.Warning, reason = "language" });
         if (!await db.Comments.AnyAsync(c => c.CommentId == commentId))
             return NotFound(new { success = false, message = "Comment not found" });
 

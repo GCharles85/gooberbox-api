@@ -11,7 +11,7 @@ namespace GooberBox.Api.Controllers;
 // the user has an email on file it's included and set as Reply-To.
 [ApiController]
 [Route("feedback")]
-public class FeedbackController(GooberBoxDbContext db, EmailService email, ILogger<FeedbackController> logger) : ControllerBase
+public class FeedbackController(GooberBoxDbContext db, EmailService email, TextModerationService moderation, ILogger<FeedbackController> logger) : ControllerBase
 {
     public record FeedbackInput(string? Type, string? Message);
 
@@ -29,6 +29,8 @@ public class FeedbackController(GooberBoxDbContext db, EmailService email, ILogg
         var message = (input?.Message ?? "").Trim();
         if (message.Length == 0) return BadRequest(new { error = "Message is required." });
         if (message.Length > 5000) message = message[..5000];
+        if (moderation.Check(message).Flagged)
+            return BadRequest(new { error = TextModerationService.Warning, reason = "language" });
 
         var fromEmail = await db.Users.Where(u => u.Username == me).Select(u => u.Email).FirstOrDefaultAsync(ct);
         var kind = type == "request" ? "Request" : "Feedback";

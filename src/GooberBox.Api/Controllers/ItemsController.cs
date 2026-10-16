@@ -1,6 +1,7 @@
 using Amazon.S3;
 using GooberBox.Api.Data;
 using GooberBox.Api.Models;
+using GooberBox.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +10,7 @@ namespace GooberBox.Api.Controllers;
 
 [ApiController]
 [Route("items")]
-public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration config) : ControllerBase
+public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration config, TextModerationService moderation) : ControllerBase
 {
     private bool IsAdmin(string user) => user == (config["Admin:Username"] ?? "bumbameal882");
     // GET /items  (via gateway: /api/items) — the community feed, most-liked first.
@@ -191,6 +192,8 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         var content = input?.Content?.Trim() ?? "";
         if (content.Length == 0)
             return BadRequest(new { success = false, message = "Missing required fields" });
+        if (moderation.Check(content).Flagged)
+            return BadRequest(new { error = TextModerationService.Warning, reason = "language" });
 
         if (!await db.Items.AnyAsync(i => i.UploadId == fileId))
             return NotFound(new { error = "Item not found" });

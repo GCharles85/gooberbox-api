@@ -92,6 +92,8 @@ builder.Services.AddSingleton<GenerationJobs>();
 builder.Services.AddSingleton<EmailService>();
 // Issues/verifies stateless password-reset tokens (no DB table).
 builder.Services.AddSingleton<PasswordResetService>();
+// Local profanity/slur filter for public + external-API-bound text (not private messages).
+builder.Services.AddSingleton<TextModerationService>();
 
 // S3 for video streaming (presigned GET redirects). Mirrors the legacy src/s3_client.php:
 // explicit ACCESS_KEY/SECRET_ACCESS_KEY env vars if present (local dev), otherwise the default

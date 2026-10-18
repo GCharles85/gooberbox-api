@@ -45,6 +45,35 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         return Ok(feed);
     }
 
+    // GET /items/{fileId} — one post, in the same shape as the feed. Anonymous allowed (the post is
+    // public), so a shared /p/<fileId> link opens for anyone. 404 if it doesn't exist. Literal routes
+    // ("saved", "mine") win over this {fileId} param in attribute routing, so there's no collision.
+    [HttpGet("{fileId}")]
+    public async Task<IActionResult> GetOne(string fileId)
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        var item = await db.Items
+            .Where(i => i.UploadId == fileId)
+            .Select(i => new { i.UploadId, i.Path, i.Likes, i.UploadedBy })
+            .FirstOrDefaultAsync();
+        if (item is null) return NotFound(new { error = "Post not found" });
+
+        var likedByMe = !string.IsNullOrEmpty(me) &&
+            await db.UserLikes.AnyAsync(l => l.Username == me && l.UploadId == fileId);
+        var savedByMe = !string.IsNullOrEmpty(me) &&
+            await db.SavedItems.AnyAsync(s => s.Username == me && s.UploadId == fileId);
+
+        return Ok(new
+        {
+            fileId = item.UploadId,
+            path = item.Path,
+            likes = item.Likes,
+            uploadedBy = item.UploadedBy,
+            likedByMe,
+            savedByMe,
+        });
+    }
+
     // GET /items/mine — the current user's own posts + profile stats (post count, total likes).
     [HttpGet("mine")]
     [Authorize]

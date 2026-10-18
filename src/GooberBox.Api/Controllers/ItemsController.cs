@@ -14,7 +14,8 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
 {
     private bool IsAdmin(string user) => user == (config["Admin:Username"] ?? "bumbameal882");
     // GET /items  (via gateway: /api/items) — the community feed, most-liked first.
-    // Anonymous allowed (mirrors legacy community.php); likedByMe is false when logged out.
+    // Anonymous allowed (mirrors legacy community.php); likedByMe/savedByMe are false when logged out
+    // (no "me" to look up, so the sets are empty — same for both).
     [HttpGet]
     public async Task<IActionResult> Feed()
     {
@@ -22,6 +23,9 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         var liked = string.IsNullOrEmpty(me)
             ? new HashSet<string>()
             : (await db.UserLikes.Where(l => l.Username == me).Select(l => l.UploadId).ToListAsync()).ToHashSet();
+        var saved = string.IsNullOrEmpty(me)
+            ? new HashSet<string>()
+            : (await db.SavedItems.Where(s => s.Username == me).Select(s => s.UploadId).ToListAsync()).ToHashSet();
 
         var items = await db.Items
             .Where(i => i.UploadId != null)
@@ -36,6 +40,7 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
             likes = i.Likes,
             uploadedBy = i.UploadedBy,
             likedByMe = liked.Contains(i.UploadId!),
+            savedByMe = saved.Contains(i.UploadId!),
         });
         return Ok(feed);
     }
@@ -49,6 +54,7 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         if (string.IsNullOrEmpty(me)) return Unauthorized();
 
         var liked = (await db.UserLikes.Where(l => l.Username == me).Select(l => l.UploadId).ToListAsync()).ToHashSet();
+        var saved = (await db.SavedItems.Where(s => s.Username == me).Select(s => s.UploadId).ToListAsync()).ToHashSet();
         var items = await db.Items
             .Where(i => i.UploadId != null && i.UploadedBy == me)
             .OrderByDescending(i => i.Likes)
@@ -62,6 +68,7 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
             likes = i.Likes,
             uploadedBy = i.UploadedBy,
             likedByMe = liked.Contains(i.UploadId!),
+            savedByMe = saved.Contains(i.UploadId!),
         }).ToList();
 
         return Ok(new { postCount = posts.Count, totalLikes = posts.Sum(p => p.likes), posts });
@@ -116,6 +123,7 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         await db.Replies.Where(r => db.Comments.Any(c => c.CommentId == r.CommentId && c.Name == fileId)).ExecuteDeleteAsync(ct);
         await db.Comments.Where(c => c.Name == fileId).ExecuteDeleteAsync(ct);
         await db.UserLikes.Where(l => l.UploadId == fileId).ExecuteDeleteAsync(ct);
+        await db.SavedItems.Where(s => s.UploadId == fileId).ExecuteDeleteAsync(ct);
         await db.Items.Where(i => i.Id == item.Id).ExecuteDeleteAsync(ct);
         await tx.CommitAsync(ct);
 
@@ -164,6 +172,68 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         await tx.CommitAsync();
 
         return Ok(new { success = true, action, fileId, newLikeCount });
+    }
+
+    // POST /items/{fileId}/save — toggle the current user's private bookmark. Direction decided from the
+    // DB (not a client flag), so it can't desync. No counter on items — saves are private, nothing public
+    // to count. The UNIQUE(username, uploadId) on saved_items keeps this idempotent.
+    [HttpPost("{fileId}/save")]
+    [Authorize]
+    public async Task<IActionResult> ToggleSave(string fileId)
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+
+        if (!await db.Items.AnyAsync(i => i.UploadId == fileId))
+            return NotFound(new { error = "Item not found" });
+
+        var existing = await db.SavedItems.FirstOrDefaultAsync(s => s.Username == me && s.UploadId == fileId);
+        string action;
+        if (existing is null)
+        {
+            db.SavedItems.Add(new SavedItem { Username = me, UploadId = fileId });
+            action = "saved";
+        }
+        else
+        {
+            db.SavedItems.Remove(existing);
+            action = "unsaved";
+        }
+        await db.SaveChangesAsync();
+
+        return Ok(new { success = true, action, fileId });
+    }
+
+    // GET /items/saved — the current user's bookmarked posts, most-recently-saved first (saved_items.id
+    // DESC). Same shape as the feed. savedByMe is always true here; likedByMe computed as usual. Saved
+    // rows whose item was deleted won't join, so they're simply absent (and cleanup removes them anyway).
+    [HttpGet("saved")]
+    [Authorize]
+    public async Task<IActionResult> Saved()
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+
+        var liked = (await db.UserLikes.Where(l => l.Username == me).Select(l => l.UploadId).ToListAsync()).ToHashSet();
+
+        var rows = await db.SavedItems
+            .Where(s => s.Username == me)
+            .OrderByDescending(s => s.Id)
+            .Join(db.Items.Where(i => i.UploadId != null),
+                s => s.UploadId, i => i.UploadId,
+                (s, i) => new { s.Id, i.UploadId, i.Path, i.Likes, i.UploadedBy })
+            .ToListAsync();
+
+        var posts = rows.Select(i => new
+        {
+            fileId = i.UploadId,
+            path = i.Path,
+            likes = i.Likes,
+            uploadedBy = i.UploadedBy,
+            likedByMe = liked.Contains(i.UploadId!),
+            savedByMe = true,
+        });
+        return Ok(posts);
     }
 
     // GET /items/{fileId}/comments — comments on a post, oldest first. Anonymous allowed.

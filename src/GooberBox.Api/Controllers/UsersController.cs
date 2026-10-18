@@ -57,6 +57,7 @@ public class UsersController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         await db.Comments.Where(c => c.Username == me || (c.Name != null && myItems.Contains(c.Name))).ExecuteDeleteAsync(ct);
         await db.Messages.Where(m => m.SenderUser == me || m.ReceiverUser == me).ExecuteDeleteAsync(ct);
         await db.UserLikes.Where(l => l.Username == me || myItems.Contains(l.UploadId)).ExecuteDeleteAsync(ct);
+        await db.SavedItems.Where(s => s.Username == me || myItems.Contains(s.UploadId)).ExecuteDeleteAsync(ct);
         await db.Items.Where(i => i.UploadedBy == me).ExecuteDeleteAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM user_ai_settings WHERE user_id = {me}", ct);
         await db.Users.Where(u => u.Username == me).ExecuteDeleteAsync(ct);

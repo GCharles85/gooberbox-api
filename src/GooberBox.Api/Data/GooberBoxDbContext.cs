@@ -11,6 +11,7 @@ public class GooberBoxDbContext : DbContext
     public DbSet<User> Users => Set<User>();
     public DbSet<Item> Items => Set<Item>();
     public DbSet<UserLike> UserLikes => Set<UserLike>();
+    public DbSet<SavedItem> SavedItems => Set<SavedItem>();
     public DbSet<Comment> Comments => Set<Comment>();
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<Conversation> Conversations => Set<Conversation>();

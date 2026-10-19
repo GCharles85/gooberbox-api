@@ -56,6 +56,12 @@ if (builder.Environment.IsDevelopment())
             var value = line[(eq + 1)..].Trim().Trim('"');
             if (value.Length > 0) Environment.SetEnvironmentVariable(name, value);
         }
+        // builder.Configuration already snapshotted the process env when the builder was created
+        // (before this .env load), so re-add the env-var provider now that the .env values are set —
+        // otherwise anything read through IConfiguration (e.g. Features:AutoNarrationMusic) never sees
+        // them. Added last, so it also overrides appsettings. Prod/EB sets these before boot, so this
+        // is purely a dev-.env fix.
+        builder.Configuration.AddEnvironmentVariables();
     }
 }
 

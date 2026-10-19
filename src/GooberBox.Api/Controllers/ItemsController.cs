@@ -30,9 +30,12 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         // Hide posts by anyone the viewer restricted/blocked (and anyone who blocked them — block is mutual).
         var hidden = await db.FeedHiddenAuthorsAsync(me);
 
+        // The viewer's own posts first, then everyone else's by most-liked. For anonymous viewers (me ""),
+        // UploadedBy == me is false for all rows, so this reduces to the most-liked ordering.
         var items = await db.Items
             .Where(i => i.UploadId != null)
-            .OrderByDescending(i => i.Likes)
+            .OrderByDescending(i => i.UploadedBy == me)
+            .ThenByDescending(i => i.Likes)
             .Select(i => new { i.UploadId, i.Path, i.Likes, i.UploadedBy })
             .ToListAsync();
 

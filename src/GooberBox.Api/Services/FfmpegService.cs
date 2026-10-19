@@ -88,6 +88,29 @@ public class FfmpegService(ILogger<FfmpegService> logger)
         return final;
     }
 
+    // Like BuildVideoWithAudioAsync but each scene carries its OWN music track (or none). Used by the
+    // auto-narration/music path, where the model may score scenes individually. The existing per-scene
+    // assembly (CreateSceneWithAudioAsync) already accepts a per-scene music path, so this just threads it.
+    public async Task<string> BuildVideoWithAudioAsync(
+        IReadOnlyList<(string Image, int Seconds, string? Voice, string? Music)> scenes, string workingDir, CancellationToken ct = default)
+    {
+        Directory.CreateDirectory(workingDir);
+        var clips = new List<string>();
+        for (var i = 0; i < scenes.Count; i++)
+        {
+            var clip = Path.Combine(workingDir, $"clip_{i + 1}.mp4");
+            await CreateSceneWithAudioAsync(scenes[i].Image, scenes[i].Voice, scenes[i].Music, clip, Math.Max(1, scenes[i].Seconds), ct: ct);
+            clips.Add(clip);
+        }
+
+        var final = Path.Combine(workingDir, "final.mp4");
+        if (clips.Count == 1)
+            File.Copy(clips[0], final, overwrite: true);
+        else
+            await ConcatAsync(clips, final, ct);
+        return final;
+    }
+
     // Port of create_scene_with_audio: hold the image for max(sceneDuration, voice+1.5)s, build the
     // audio (voice+music / music / voice) with the same fades/delays/volumes, then mux. No audio -> silent clip.
     public async Task CreateSceneWithAudioAsync(string imagePath, string? voicePath, string? musicPath, string outputPath, int sceneDuration, int fps = 24, CancellationToken ct = default)

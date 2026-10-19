@@ -16,8 +16,17 @@ public class GenerateController(
     VideoStoreService videoStore,
     GenerationJobs jobs,
     TextModerationService moderation,
+    IConfiguration config,
     ILogger<GenerateController> logger) : ControllerBase
 {
+    private bool AutoNarrationMusic => config.GetValue<bool>("Features:AutoNarrationMusic");
+
+    // GET /generate/config — feature flags the generate UI adapts to (e.g. hide the narration/music
+    // direction inputs when the model authors them).
+    [HttpGet("config")]
+    [AllowAnonymous]
+    public IActionResult GenConfig() => Ok(new { autoNarrationMusic = AutoNarrationMusic });
+
     // GET /generate/selftest — confirm ffmpeg is present and the clip+concat path works end to end,
     // using blank frames (no OpenAI key / credits). Also the prod check that ffmpeg is on the box.
     [HttpGet("selftest")]
@@ -93,38 +102,109 @@ public class GenerateController(
 
             Directory.CreateDirectory(dir);
 
-            // One shared music track (sized to the whole video) if requested and the key is set.
-            string? musicPath = null;
-            if (input.Music)
+            string final;
+            if (AutoNarrationMusic)
             {
-                var totalSeconds = Math.Max(1, breakdown.Scenes.Sum(s => s.Duration));
-                var candidate = Path.Combine(dir, "music.wav");
-                var musicText = string.IsNullOrWhiteSpace(input.MusicPrompt) ? prompt : input.MusicPrompt!.Trim();
-                if (await music.GenerateAsync(musicText, totalSeconds, candidate, ct)) musicPath = candidate;
-            }
-
-            var clipScenes = new List<(string Image, int Seconds, string? Voice)>();
-            foreach (var scene in breakdown.Scenes)
-            {
-                var sceneDir = Path.Combine(dir, $"scene_{scene.Number}");
-                var images = await imageGen.GenerateSceneImagesAsync([scene.Prompt], sceneDir, ct);
-                if (images.Count == 0) continue;
-
-                string? voicePath = null;
-                if (input.Voice && !string.IsNullOrWhiteSpace(scene.Narration))
+                // The model authored the narration + music. Screen that generated text before any
+                // external spend (it's spoken/played in a public video — the moderation boundary).
+                foreach (var scene in breakdown.Scenes)
+                    if (moderation.Check(scene.Narration).Flagged ||
+                        (scene.Music is { Enabled: true } sm && moderation.Check(sm.Prompt).Flagged))
+                    {
+                        jobs.Fail(jobId, "generated content flagged");
+                        return UnprocessableEntity(new { jobId, error = TextModerationService.Warning, reason = "language" });
+                    }
+                if (breakdown.Music is { Enabled: true } vmod && moderation.Check(vmod.Prompt).Flagged)
                 {
-                    var candidate = Path.Combine(sceneDir, "voice.audio");
-                    if (await tts.GenerateAsync(scene.Narration, candidate, input.VoiceId, ct)) voicePath = candidate;
+                    jobs.Fail(jobId, "generated content flagged");
+                    return UnprocessableEntity(new { jobId, error = TextModerationService.Warning, reason = "language" });
                 }
-                clipScenes.Add((images[0], scene.Duration, voicePath));
-            }
-            if (clipScenes.Count == 0)
-            {
-                jobs.Fail(jobId, "no images produced");
-                return UnprocessableEntity(new { jobId, error = "no images produced" });
-            }
 
-            var final = await ffmpeg.BuildVideoWithAudioAsync(clipScenes, musicPath, dir, ct);
+                // Video-level track (the fallback for scenes without their own music), if music is on.
+                string? sharedMusic = null;
+                if (input.Music && breakdown.Music is { Enabled: true } vmusic)
+                {
+                    var totalSeconds = Math.Max(1, breakdown.Scenes.Sum(s => s.Duration));
+                    var candidate = Path.Combine(dir, "music_shared.wav");
+                    var text = string.IsNullOrWhiteSpace(vmusic.Prompt) ? prompt : vmusic.Prompt;
+                    if (await music.GenerateAsync(text, totalSeconds, candidate, ct)) sharedMusic = candidate;
+                }
+
+                var clipScenes = new List<(string Image, int Seconds, string? Voice, string? Music)>();
+                foreach (var scene in breakdown.Scenes)
+                {
+                    var sceneDir = Path.Combine(dir, $"scene_{scene.Number}");
+                    var images = await imageGen.GenerateSceneImagesAsync([scene.Prompt], sceneDir, ct);
+                    if (images.Count == 0) continue;
+
+                    string? voicePath = null;
+                    if (input.Voice && !string.IsNullOrWhiteSpace(scene.Narration))
+                    {
+                        var candidate = Path.Combine(sceneDir, "voice.audio");
+                        if (await tts.GenerateAsync(scene.Narration, candidate, input.VoiceId, ct)) voicePath = candidate;
+                    }
+
+                    // Per-scene music: the scene's own track if it overrode it; else the video-level
+                    // track; an explicit enabled=false leaves the scene silent of music.
+                    string? sceneMusic = null;
+                    if (input.Music)
+                    {
+                        if (scene.Music is { Enabled: true } smusic)
+                        {
+                            var candidate = Path.Combine(sceneDir, "music.wav");
+                            var text = string.IsNullOrWhiteSpace(smusic.Prompt) ? prompt : smusic.Prompt;
+                            if (await music.GenerateAsync(text, Math.Max(1, scene.Duration), candidate, ct)) sceneMusic = candidate;
+                        }
+                        else if (scene.Music is null)
+                        {
+                            sceneMusic = sharedMusic;
+                        }
+                    }
+
+                    clipScenes.Add((images[0], scene.Duration, voicePath, sceneMusic));
+                }
+                if (clipScenes.Count == 0)
+                {
+                    jobs.Fail(jobId, "no images produced");
+                    return UnprocessableEntity(new { jobId, error = "no images produced" });
+                }
+                final = await ffmpeg.BuildVideoWithAudioAsync(clipScenes, dir, ct);
+            }
+            else
+            {
+                // One shared music track (sized to the whole video) if requested and the key is set.
+                string? musicPath = null;
+                if (input.Music)
+                {
+                    var totalSeconds = Math.Max(1, breakdown.Scenes.Sum(s => s.Duration));
+                    var candidate = Path.Combine(dir, "music.wav");
+                    var musicText = string.IsNullOrWhiteSpace(input.MusicPrompt) ? prompt : input.MusicPrompt!.Trim();
+                    if (await music.GenerateAsync(musicText, totalSeconds, candidate, ct)) musicPath = candidate;
+                }
+
+                var clipScenes = new List<(string Image, int Seconds, string? Voice)>();
+                foreach (var scene in breakdown.Scenes)
+                {
+                    var sceneDir = Path.Combine(dir, $"scene_{scene.Number}");
+                    var images = await imageGen.GenerateSceneImagesAsync([scene.Prompt], sceneDir, ct);
+                    if (images.Count == 0) continue;
+
+                    string? voicePath = null;
+                    if (input.Voice && !string.IsNullOrWhiteSpace(scene.Narration))
+                    {
+                        var candidate = Path.Combine(sceneDir, "voice.audio");
+                        if (await tts.GenerateAsync(scene.Narration, candidate, input.VoiceId, ct)) voicePath = candidate;
+                    }
+                    clipScenes.Add((images[0], scene.Duration, voicePath));
+                }
+                if (clipScenes.Count == 0)
+                {
+                    jobs.Fail(jobId, "no images produced");
+                    return UnprocessableEntity(new { jobId, error = "no images produced" });
+                }
+
+                final = await ffmpeg.BuildVideoWithAudioAsync(clipScenes, musicPath, dir, ct);
+            }
 
             if (input.Save)
             {

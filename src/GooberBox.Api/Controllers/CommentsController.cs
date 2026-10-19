@@ -38,11 +38,18 @@ public class CommentsController(GooberBoxDbContext db, IConfiguration config, Te
     [HttpGet("{commentId:int}/replies")]
     public async Task<IActionResult> GetReplies(int commentId)
     {
+        var me = User.FindFirst("sub")?.Value ?? "";
         var replies = await db.Replies
             .Where(r => r.CommentId == commentId)
             .OrderBy(r => r.CreatedAt)
             .Select(r => new { id = r.ReplyId, username = r.Username, name = r.Name, content = r.Content, createdAt = r.CreatedAt })
             .ToListAsync();
+
+        // Block is mutual: hide replies by anyone blocked in either direction. (Restrict keeps replies.)
+        var blocked = await db.MutualBlockedAsync(me);
+        if (blocked.Count > 0)
+            replies = replies.Where(r => r.username == null || !blocked.Contains(r.username)).ToList();
+
         return Ok(replies);
     }
 

@@ -16,4 +16,6 @@ public class GooberBoxDbContext : DbContext
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<Conversation> Conversations => Set<Conversation>();
     public DbSet<Reply> Replies => Set<Reply>();
+    public DbSet<UserFollow> UserFollows => Set<UserFollow>();
+    public DbSet<UserRelationship> UserRelationships => Set<UserRelationship>();
 }

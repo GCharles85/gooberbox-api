@@ -1,5 +1,6 @@
 using GooberBox.Api.Data;
 using GooberBox.Api.Models;
+using GooberBox.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -59,6 +60,9 @@ public class ConversationsController(GooberBoxDbContext db) : ControllerBase
 
         if (!await db.Users.AnyAsync(u => u.Username == other))
             return NotFound(new { status = "failed", message = "User not found" });
+
+        if (await db.IsBlockedEitherWayAsync(me, other))
+            return StatusCode(403, new { status = "failed", message = "You can't message this user." });
 
         // Existing conversation between the two (either direction)?
         var existing = await db.Messages

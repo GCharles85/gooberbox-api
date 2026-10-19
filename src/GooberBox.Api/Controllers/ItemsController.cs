@@ -27,13 +27,18 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
             ? new HashSet<string>()
             : (await db.SavedItems.Where(s => s.Username == me).Select(s => s.UploadId).ToListAsync()).ToHashSet();
 
+        // Hide posts by anyone the viewer restricted/blocked (and anyone who blocked them — block is mutual).
+        var hidden = await db.FeedHiddenAuthorsAsync(me);
+
         var items = await db.Items
             .Where(i => i.UploadId != null)
             .OrderByDescending(i => i.Likes)
             .Select(i => new { i.UploadId, i.Path, i.Likes, i.UploadedBy })
             .ToListAsync();
 
-        var feed = items.Select(i => new
+        var feed = items
+            .Where(i => i.UploadedBy == null || !hidden.Contains(i.UploadedBy))
+            .Select(i => new
         {
             fileId = i.UploadId,
             path = i.Path,
@@ -100,7 +105,10 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
             savedByMe = saved.Contains(i.UploadId!),
         }).ToList();
 
-        return Ok(new { postCount = posts.Count, totalLikes = posts.Sum(p => p.likes), posts });
+        var followers = await db.UserFollows.CountAsync(f => f.FollowedUser == me);
+        var following = await db.UserFollows.CountAsync(f => f.FollowerUser == me);
+
+        return Ok(new { postCount = posts.Count, totalLikes = posts.Sum(p => p.likes), followers, following, posts });
     }
 
     public record SaveItemInput(string? Name, string? Path, string? UploadId, string? Keywords, string? Description);
@@ -269,11 +277,18 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
     [HttpGet("{fileId}/comments")]
     public async Task<IActionResult> GetComments(string fileId)
     {
+        var me = User.FindFirst("sub")?.Value ?? "";
         var comments = await db.Comments
             .Where(c => c.Name == fileId)
             .OrderBy(c => c.CreatedAt)
             .Select(c => new { id = c.CommentId, content = c.Content, username = c.Username, createdAt = c.CreatedAt })
             .ToListAsync();
+
+        // Block is mutual: hide comments by anyone blocked in either direction. (Restrict keeps comments.)
+        var blocked = await db.MutualBlockedAsync(me);
+        if (blocked.Count > 0)
+            comments = comments.Where(c => c.username == null || !blocked.Contains(c.username)).ToList();
+
         return Ok(comments);
     }
 

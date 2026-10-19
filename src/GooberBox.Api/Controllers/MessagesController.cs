@@ -1,5 +1,6 @@
 using GooberBox.Api.Data;
 using GooberBox.Api.Models;
+using GooberBox.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -59,6 +60,9 @@ public class MessagesController(GooberBoxDbContext db) : ControllerBase
         var content = input?.Content ?? "";
         if (input is null || receiver.Length == 0 || content.Trim().Length == 0)
             return BadRequest(new { status = "failed", message = "Missing required data" });
+
+        if (await db.IsBlockedEitherWayAsync(me, receiver))
+            return StatusCode(403, new { status = "failed", message = "You can't message this user." });
 
         var conversationId = input.ConversationId;
         await using var tx = await db.Database.BeginTransactionAsync();

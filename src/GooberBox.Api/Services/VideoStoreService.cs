@@ -22,7 +22,9 @@ public class VideoStoreService(
 
     public async Task<SavedVideo> SaveAsync(string mp4Path, string username, string description, CancellationToken ct = default)
     {
-        var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        // UTC so the fileId timestamp matches how the client parses it (Date.UTC). Prod (EB) already runs
+        // UTC; this also makes local dev correct instead of off by the machine's timezone offset.
+        var stamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
         var baseName = $"video_{stamp}";     // items.Name
         var uploadId = stamp;                 // feed fileId / items.uploadId
         var key = $"uploads/{baseName}.mp4";  // items.Path + S3 key

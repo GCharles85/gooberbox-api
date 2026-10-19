@@ -162,6 +162,45 @@ public class FfmpegService(ILogger<FfmpegService> logger)
         }
     }
 
+    // Concatenate per-line narration clips (different speakers) into one scene dialogue track, with a
+    // short silence between turns. Each input is normalized (44.1k mono, fltp) so the concat filter
+    // accepts clips from different voices/codecs. Returns the output path, or null if no usable inputs.
+    // Used by the multi-narrator path; the combined track is then fed to CreateSceneWithAudioAsync as the
+    // scene's voice (which stretches the scene to fit it and mixes any music under it).
+    public async Task<string?> CombineDialogueAsync(IReadOnlyList<string> linePaths, string outputPath, double gapSeconds = 0.35, CancellationToken ct = default)
+    {
+        var lines = linePaths.Where(p => !string.IsNullOrEmpty(p) && File.Exists(p)).ToList();
+        if (lines.Count == 0) return null;
+        if (lines.Count == 1) { File.Copy(lines[0], outputPath, overwrite: true); return outputPath; }
+
+        var dir = Path.GetDirectoryName(outputPath)!;
+        var gap = Path.Combine(dir, $"gap_{Guid.NewGuid():N}.wav");
+        await SynthSilenceAsync(gapSeconds, gap, ct);
+
+        // line0, gap, line1, gap, …, lineN
+        var inputs = new List<string>();
+        for (var i = 0; i < lines.Count; i++)
+        {
+            inputs.Add(lines[i]);
+            if (i < lines.Count - 1) inputs.Add(gap);
+        }
+
+        var args = new List<string> { "-nostdin", "-y" };
+        foreach (var f in inputs) { args.Add("-i"); args.Add(f); }
+        var filter = new System.Text.StringBuilder();
+        for (var i = 0; i < inputs.Count; i++)
+            filter.Append($"[{i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[a{i}];");
+        for (var i = 0; i < inputs.Count; i++) filter.Append($"[a{i}]");
+        filter.Append($"concat=n={inputs.Count}:v=0:a=1[out]");
+        args.Add("-filter_complex"); args.Add(filter.ToString());
+        args.Add("-map"); args.Add("[out]");
+        args.Add(outputPath);
+
+        try { await RunCheckedAsync("ffmpeg", args, ct); }
+        finally { try { File.Delete(gap); } catch { /* best effort */ } }
+        return File.Exists(outputPath) ? outputPath : null;
+    }
+
     public async Task<double> ProbeDurationAsync(string path, CancellationToken ct = default)
     {
         try

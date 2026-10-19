@@ -81,10 +81,20 @@ public class StructuredJsonBreakdownStrategy : ISceneBreakdownStrategy
         return
             "You are a creative director for an AI video generator. Turn the user's prompt into a video " +
             "broken into vivid visual scenes, and ALSO author the narration and music yourself — the user " +
-            "gives no narration or music direction. " + count + " " +
-            "Set mode to \"film\" when the prompt implies characters, dialogue, or a story (give those " +
-            "scenes dialogue-shaped narration with a speaker per line); otherwise set mode to \"slideshow\" " +
-            "(a single \"Narrator\" line per scene). " +
+            "gives no separate narration or music direction; their PROMPT is the only source of preferences. " +
+            count + " " +
+            "By DEFAULT author BOTH a spoken narration and a background music score: set the video-level " +
+            "'music' enabled=true with a fitting prompt, and give each scene narration. Only leave a scene's " +
+            "'narration' empty if the user's prompt asks for no narration/voiceover/silence; only set music " +
+            "enabled=false everywhere if the prompt asks for no music or silence. If the prompt describes a " +
+            "musical style or mood, use it as the music prompt. " +
+            "When the prompt contains or implies a conversation or multiple characters, set mode \"film\" and " +
+            "give each distinct character its OWN consistent 'speaker' name used across all scenes, with each " +
+            "character's lines as separate 'narration' entries and a 'voiceHint' describing their voice. " +
+            "The 'voiceHint' MUST state the speaker's gender first — \"female\" or \"male\" (e.g. \"female, " +
+            "young, warm\" or \"male, older, gruff\") — so the right voice is chosen; match the gender the " +
+            "prompt specifies. Reserve distinct speakers for genuinely different characters; otherwise set " +
+            "mode \"slideshow\" with a single \"Narrator\" speaker. " +
             "For each scene write a detailed 'image' prompt (style, lighting, mood, specific detail), a " +
             "'duration' in seconds, an optional 'music' cue, and a 'narration' array of lines, each with a " +
             "'speaker' and 'text' (and an optional 'voiceHint'). " +

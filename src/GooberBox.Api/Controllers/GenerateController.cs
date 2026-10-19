@@ -120,9 +120,14 @@ public class GenerateController(
                     return UnprocessableEntity(new { jobId, error = TextModerationService.Warning, reason = "language" });
                 }
 
-                // Video-level track (the fallback for scenes without their own music), if music is on.
+                // Hands-off: the breakdown drives everything — no user Voice/Music/voiceId gating. Assign a
+                // stable voice to each distinct speaker so characters keep their voice across scenes.
+                var voiceMap = await tts.AssignVoicesAsync(
+                    breakdown.Scenes.SelectMany(s => s.Lines ?? []), ct);
+
+                // Video-level score (the fallback for scenes without their own music), if the model enabled it.
                 string? sharedMusic = null;
-                if (input.Music && breakdown.Music is { Enabled: true } vmusic)
+                if (breakdown.Music is { Enabled: true } vmusic)
                 {
                     var totalSeconds = Math.Max(1, breakdown.Scenes.Sum(s => s.Duration));
                     var candidate = Path.Combine(dir, "music_shared.wav");
@@ -137,29 +142,21 @@ public class GenerateController(
                     var images = await imageGen.GenerateSceneImagesAsync([scene.Prompt], sceneDir, ct);
                     if (images.Count == 0) continue;
 
-                    string? voicePath = null;
-                    var spoken = NarrationText.Sanitize(scene.Narration); // strip non-spoken cues so TTS doesn't read them
-                    if (input.Voice && spoken.Length > 0)
-                    {
-                        var candidate = Path.Combine(sceneDir, "voice.audio");
-                        if (await tts.GenerateAsync(spoken, candidate, input.VoiceId, ct)) voicePath = candidate;
-                    }
+                    // One voice for a single speaker; a concatenated dialogue track for multiple speakers.
+                    var voicePath = await BuildSceneVoiceAsync(scene, voiceMap, sceneDir, ct);
 
                     // Per-scene music: the scene's own track if it overrode it; else the video-level
                     // track; an explicit enabled=false leaves the scene silent of music.
                     string? sceneMusic = null;
-                    if (input.Music)
+                    if (scene.Music is { Enabled: true } smusic)
                     {
-                        if (scene.Music is { Enabled: true } smusic)
-                        {
-                            var candidate = Path.Combine(sceneDir, "music.wav");
-                            var text = string.IsNullOrWhiteSpace(smusic.Prompt) ? prompt : smusic.Prompt;
-                            if (await music.GenerateAsync(text, Math.Max(1, scene.Duration), candidate, ct)) sceneMusic = candidate;
-                        }
-                        else if (scene.Music is null)
-                        {
-                            sceneMusic = sharedMusic;
-                        }
+                        var candidate = Path.Combine(sceneDir, "music.wav");
+                        var text = string.IsNullOrWhiteSpace(smusic.Prompt) ? prompt : smusic.Prompt;
+                        if (await music.GenerateAsync(text, Math.Max(1, scene.Duration), candidate, ct)) sceneMusic = candidate;
+                    }
+                    else if (scene.Music is null)
+                    {
+                        sceneMusic = sharedMusic;
                     }
 
                     clipScenes.Add((images[0], scene.Duration, voicePath, sceneMusic));
@@ -245,6 +242,52 @@ public class GenerateController(
         }
     }
 
+    // Build one scene's narration track from the model's per-speaker lines (hands-off path). One distinct
+    // speaker -> a single TTS call in that speaker's voice; multiple speakers -> TTS each line in its own
+    // voice and concatenate them into a dialogue track (CreateSceneWithAudioAsync then stretches the scene
+    // to fit it). Narration is sanitized so the voice never reads non-spoken cues. Null = silent scene.
+    private async Task<string?> BuildSceneVoiceAsync(Scene scene, IReadOnlyDictionary<string, string> voiceMap, string sceneDir, CancellationToken ct)
+    {
+        var lines = (scene.Lines ?? [])
+            .Where(l => l is not null && !string.IsNullOrWhiteSpace(l.Text))
+            .ToList();
+
+        // No per-speaker lines: fall back to the joined narration (single voice).
+        if (lines.Count == 0)
+        {
+            var spoken = NarrationText.Sanitize(scene.Narration);
+            if (spoken.Length == 0) return null;
+            var candidate = Path.Combine(sceneDir, "voice.audio");
+            return await tts.GenerateAsync(spoken, candidate, VoiceFor("Narrator", voiceMap), ct) ? candidate : null;
+        }
+
+        var distinct = lines.Select(l => l.Speaker).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        if (distinct <= 1)
+        {
+            var spoken = NarrationText.Sanitize(string.Join(" ", lines.Select(l => l.Text)));
+            if (spoken.Length == 0) return null;
+            var candidate = Path.Combine(sceneDir, "voice.audio");
+            return await tts.GenerateAsync(spoken, candidate, VoiceFor(lines[0].Speaker, voiceMap), ct) ? candidate : null;
+        }
+
+        // Multiple speakers: one clip per line in its speaker's voice, then concatenate into a dialogue track.
+        var linePaths = new List<string>();
+        var i = 0;
+        foreach (var line in lines)
+        {
+            var spoken = NarrationText.Sanitize(line.Text);
+            if (spoken.Length == 0) continue;
+            var p = Path.Combine(sceneDir, $"line_{i++}.audio");
+            if (await tts.GenerateAsync(spoken, p, VoiceFor(line.Speaker, voiceMap), ct)) linePaths.Add(p);
+        }
+        if (linePaths.Count == 0) return null;
+        var combined = Path.Combine(sceneDir, "voice_combined.wav");
+        return await ffmpeg.CombineDialogueAsync(linePaths, combined, ct: ct);
+    }
+
+    private static string? VoiceFor(string? speaker, IReadOnlyDictionary<string, string> map) =>
+        !string.IsNullOrWhiteSpace(speaker) && map.TryGetValue(speaker.Trim(), out var v) ? v : null;
+
     // GET /generate/voices — available narrator voices (id + name) for the narration picker.
     [HttpGet("voices")]
     public async Task<IActionResult> Voices(CancellationToken ct)
@@ -275,7 +318,9 @@ public class GenerateController(
         return Ok(new
         {
             numScenes = result.NumScenes,
-            scenes = result.Scenes.Select(s => new { s.Number, s.Prompt, s.Narration, s.Duration }),
+            mode = result.Mode,
+            music = result.Music,
+            scenes = result.Scenes.Select(s => new { s.Number, s.Prompt, s.Narration, s.Duration, s.Music, lines = s.Lines }),
         });
     }
 

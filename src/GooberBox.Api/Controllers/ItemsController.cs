@@ -273,6 +273,43 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         return Ok(posts);
     }
 
+    // GET /items/following — posts by people the current user follows, newest first (items.ID DESC).
+    // Same shape as the feed. Applies the same restrict/block hiding as the main feed. Empty array when
+    // the user follows no one (or none of them have posts).
+    [HttpGet("following")]
+    [Authorize]
+    public async Task<IActionResult> Following()
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return Unauthorized();
+
+        var followed = await db.UserFollows.Where(f => f.FollowerUser == me).Select(f => f.FollowedUser).ToListAsync();
+        if (followed.Count == 0) return Ok(Array.Empty<object>());
+
+        var liked = (await db.UserLikes.Where(l => l.Username == me).Select(l => l.UploadId).ToListAsync()).ToHashSet();
+        var saved = (await db.SavedItems.Where(s => s.Username == me).Select(s => s.UploadId).ToListAsync()).ToHashSet();
+        var hidden = await db.FeedHiddenAuthorsAsync(me);
+
+        var items = await db.Items
+            .Where(i => i.UploadId != null && i.UploadedBy != null && followed.Contains(i.UploadedBy))
+            .OrderByDescending(i => i.Id)
+            .Select(i => new { i.UploadId, i.Path, i.Likes, i.UploadedBy })
+            .ToListAsync();
+
+        var feed = items
+            .Where(i => i.UploadedBy == null || !hidden.Contains(i.UploadedBy))
+            .Select(i => new
+            {
+                fileId = i.UploadId,
+                path = i.Path,
+                likes = i.Likes,
+                uploadedBy = i.UploadedBy,
+                likedByMe = liked.Contains(i.UploadId!),
+                savedByMe = saved.Contains(i.UploadId!),
+            });
+        return Ok(feed);
+    }
+
     // GET /items/{fileId}/comments — comments on a post, oldest first. Anonymous allowed.
     [HttpGet("{fileId}/comments")]
     public async Task<IActionResult> GetComments(string fileId)

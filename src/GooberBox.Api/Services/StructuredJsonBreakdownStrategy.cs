@@ -87,7 +87,13 @@ public class StructuredJsonBreakdownStrategy : ISceneBreakdownStrategy
             "(a single \"Narrator\" line per scene). " +
             "For each scene write a detailed 'image' prompt (style, lighting, mood, specific detail), a " +
             "'duration' in seconds, an optional 'music' cue, and a 'narration' array of lines, each with a " +
-            "'speaker' and 'text' (and an optional 'voiceHint'). Use the video-level 'music' as the default " +
+            "'speaker' and 'text' (and an optional 'voiceHint'). " +
+            "A narration line's 'text' is spoken WORD-FOR-WORD by a voice actor: write ONLY words meant to " +
+            "be heard. Never put sound-effect descriptions, stage directions, parentheticals, bracketed " +
+            "cues, or labels like 'SFX:'/'Narrator:' inside 'text' — e.g. never write \"bark, playful sound " +
+            "effect\". Put delivery or tone in 'voiceHint' (which is not spoken); anything that should be an " +
+            "actual sound belongs in the scene's 'music' cue or the 'image' prompt, never in the narration. " +
+            "Use the video-level 'music' as the default " +
             "score; set a scene's 'music' only to override it, or null to use the default. Set enabled=false " +
             "when a scene should be silent of music. " +
             "Invent vivid, specific detail for short or vague prompts. Never ask for clarification, never " +

@@ -138,10 +138,11 @@ public class GenerateController(
                     if (images.Count == 0) continue;
 
                     string? voicePath = null;
-                    if (input.Voice && !string.IsNullOrWhiteSpace(scene.Narration))
+                    var spoken = NarrationText.Sanitize(scene.Narration); // strip non-spoken cues so TTS doesn't read them
+                    if (input.Voice && spoken.Length > 0)
                     {
                         var candidate = Path.Combine(sceneDir, "voice.audio");
-                        if (await tts.GenerateAsync(scene.Narration, candidate, input.VoiceId, ct)) voicePath = candidate;
+                        if (await tts.GenerateAsync(spoken, candidate, input.VoiceId, ct)) voicePath = candidate;
                     }
 
                     // Per-scene music: the scene's own track if it overrode it; else the video-level
@@ -190,10 +191,11 @@ public class GenerateController(
                     if (images.Count == 0) continue;
 
                     string? voicePath = null;
-                    if (input.Voice && !string.IsNullOrWhiteSpace(scene.Narration))
+                    var spoken = NarrationText.Sanitize(scene.Narration); // strip non-spoken cues so TTS doesn't read them
+                    if (input.Voice && spoken.Length > 0)
                     {
                         var candidate = Path.Combine(sceneDir, "voice.audio");
-                        if (await tts.GenerateAsync(scene.Narration, candidate, input.VoiceId, ct)) voicePath = candidate;
+                        if (await tts.GenerateAsync(spoken, candidate, input.VoiceId, ct)) voicePath = candidate;
                     }
                     clipScenes.Add((images[0], scene.Duration, voicePath));
                 }

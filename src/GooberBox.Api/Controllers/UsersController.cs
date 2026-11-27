@@ -118,15 +118,12 @@ public class UsersController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         var following = await db.UserFollows.CountAsync(f => f.FollowerUser == target, ct);
 
         var hideContent = iBlockThem || blockedMe;
-        object posts = Array.Empty<object>();
+        List<FeedItemDto> posts = [];
         var postCount = 0;
         long totalLikes = 0;
         if (!hideContent)
         {
-            var liked = me.Length == 0 ? new HashSet<string>()
-                : (await db.UserLikes.Where(l => l.Username == me).Select(l => l.UploadId).ToListAsync(ct)).ToHashSet();
-            var saved = me.Length == 0 ? new HashSet<string>()
-                : (await db.SavedItems.Where(s => s.Username == me).Select(s => s.UploadId).ToListAsync(ct)).ToHashSet();
+            var viewer = await db.ViewerSetsAsync(me, ct);
             var items = await db.Items
                 .Where(i => i.UploadId != null && i.UploadedBy == target)
                 .OrderByDescending(i => i.Likes)
@@ -134,15 +131,7 @@ public class UsersController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
                 .ToListAsync(ct);
             postCount = items.Count;
             totalLikes = items.Sum(i => (long)i.Likes);
-            posts = items.Select(i => new
-            {
-                fileId = i.UploadId,
-                path = i.Path,
-                likes = i.Likes,
-                uploadedBy = i.UploadedBy,
-                likedByMe = liked.Contains(i.UploadId!),
-                savedByMe = saved.Contains(i.UploadId!),
-            }).ToList();
+            posts = items.Select(i => viewer.ToFeedItem(i.UploadId!, i.Path, i.Likes, i.UploadedBy)).ToList();
         }
 
         return Ok(new
@@ -186,18 +175,74 @@ public class UsersController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         return Ok(names);
     }
 
+    // Shared checks for the follow endpoints: logged in, not yourself, target exists. Returns the error
+    // result to send, or null with (me, target) filled in.
+    private async Task<(IActionResult? error, string me, string target)> FollowTargetAsync(string username, CancellationToken ct)
+    {
+        var me = User.FindFirst("sub")?.Value ?? "";
+        if (string.IsNullOrEmpty(me)) return (Unauthorized(), me, "");
+        var target = username.Trim();
+        if (target == me) return (BadRequest(new { error = "You can't follow yourself" }), me, target);
+        if (!await db.Users.AnyAsync(u => u.Username == target, ct))
+            return (NotFound(new { error = "User not found" }), me, target);
+        return (null, me, target);
+    }
+
+    private IActionResult FollowBlocked() => StatusCode(403, new { error = "You can't follow this user" });
+
+    // PUT /users/{username}/follow — ensure the current user follows {username}. Idempotent: following
+    // already is a no-op, so a stale "Follow" button can never unfollow. 403 if blocked either way.
+    [HttpPut("{username}/follow")]
+    public async Task<IActionResult> EnsureFollowing(string username, CancellationToken ct)
+    {
+        var (error, me, target) = await FollowTargetAsync(username, ct);
+        if (error != null) return error;
+        if (await db.IsBlockedEitherWayAsync(me, target, ct)) return FollowBlocked();
+
+        if (!await db.UserFollows.AnyAsync(f => f.FollowerUser == me && f.FollowedUser == target, ct))
+        {
+            var row = new UserFollow { FollowerUser = me, FollowedUser = target };
+            db.UserFollows.Add(row);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException)
+            {
+                // A concurrent PUT won the UNIQUE(follower_user, followed_user) race: the follow exists,
+                // which is the state we wanted. Anything else is a real failure.
+                db.Entry(row).State = EntityState.Detached;
+                if (!await db.UserFollows.AnyAsync(f => f.FollowerUser == me && f.FollowedUser == target, ct)) throw;
+            }
+        }
+
+        var followers = await db.UserFollows.CountAsync(f => f.FollowedUser == target, ct);
+        return Ok(new { following = true, followers });
+    }
+
+    // DELETE /users/{username}/follow — ensure the current user does NOT follow {username}. Idempotent:
+    // not following is a no-op. No block check: unfollowing is always allowed (and a block already
+    // removed any follow in both directions).
+    [HttpDelete("{username}/follow")]
+    public async Task<IActionResult> EnsureNotFollowing(string username, CancellationToken ct)
+    {
+        var (error, me, target) = await FollowTargetAsync(username, ct);
+        if (error != null) return error;
+
+        await db.UserFollows.Where(f => f.FollowerUser == me && f.FollowedUser == target).ExecuteDeleteAsync(ct);
+
+        var followers = await db.UserFollows.CountAsync(f => f.FollowedUser == target, ct);
+        return Ok(new { following = false, followers });
+    }
+
     // POST /users/{username}/follow — toggle following. Direction decided from the DB so it can't desync.
+    // Kept for the profile page; feed buttons use PUT/DELETE above so a stale card can't flip the wrong way.
     [HttpPost("{username}/follow")]
     public async Task<IActionResult> Follow(string username, CancellationToken ct)
     {
-        var me = User.FindFirst("sub")?.Value ?? "";
-        if (string.IsNullOrEmpty(me)) return Unauthorized();
-        var target = username.Trim();
-        if (target == me) return BadRequest(new { error = "You can't follow yourself" });
-        if (!await db.Users.AnyAsync(u => u.Username == target, ct))
-            return NotFound(new { error = "User not found" });
-        if (await db.IsBlockedEitherWayAsync(me, target, ct))
-            return StatusCode(403, new { error = "You can't follow this user" });
+        var (error, me, target) = await FollowTargetAsync(username, ct);
+        if (error != null) return error;
+        if (await db.IsBlockedEitherWayAsync(me, target, ct)) return FollowBlocked();
 
         var existing = await db.UserFollows.FirstOrDefaultAsync(f => f.FollowerUser == me && f.FollowedUser == target, ct);
         bool following;

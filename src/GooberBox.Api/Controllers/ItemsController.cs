@@ -20,12 +20,7 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
     public async Task<IActionResult> Feed()
     {
         var me = User.FindFirst("sub")?.Value ?? "";
-        var liked = string.IsNullOrEmpty(me)
-            ? new HashSet<string>()
-            : (await db.UserLikes.Where(l => l.Username == me).Select(l => l.UploadId).ToListAsync()).ToHashSet();
-        var saved = string.IsNullOrEmpty(me)
-            ? new HashSet<string>()
-            : (await db.SavedItems.Where(s => s.Username == me).Select(s => s.UploadId).ToListAsync()).ToHashSet();
+        var viewer = await db.ViewerSetsAsync(me);
 
         // Hide posts by anyone the viewer restricted/blocked (and anyone who blocked them — block is mutual).
         var hidden = await db.FeedHiddenAuthorsAsync(me);
@@ -43,15 +38,7 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
 
         var feed = items
             .Where(i => i.UploadedBy == null || !hidden.Contains(i.UploadedBy))
-            .Select(i => new
-        {
-            fileId = i.UploadId,
-            path = i.Path,
-            likes = i.Likes,
-            uploadedBy = i.UploadedBy,
-            likedByMe = liked.Contains(i.UploadId!),
-            savedByMe = saved.Contains(i.UploadId!),
-        });
+            .Select(i => viewer.ToFeedItem(i.UploadId!, i.Path, i.Likes, i.UploadedBy));
         return Ok(feed);
     }
 
@@ -68,20 +55,8 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
             .FirstOrDefaultAsync();
         if (item is null) return NotFound(new { error = "Post not found" });
 
-        var likedByMe = !string.IsNullOrEmpty(me) &&
-            await db.UserLikes.AnyAsync(l => l.Username == me && l.UploadId == fileId);
-        var savedByMe = !string.IsNullOrEmpty(me) &&
-            await db.SavedItems.AnyAsync(s => s.Username == me && s.UploadId == fileId);
-
-        return Ok(new
-        {
-            fileId = item.UploadId,
-            path = item.Path,
-            likes = item.Likes,
-            uploadedBy = item.UploadedBy,
-            likedByMe,
-            savedByMe,
-        });
+        var viewer = await db.ViewerSetsAsync(me);
+        return Ok(viewer.ToFeedItem(item.UploadId!, item.Path, item.Likes, item.UploadedBy));
     }
 
     // GET /items/mine — the current user's own posts + profile stats (post count, total likes).
@@ -92,28 +67,19 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         var me = User.FindFirst("sub")?.Value ?? "";
         if (string.IsNullOrEmpty(me)) return Unauthorized();
 
-        var liked = (await db.UserLikes.Where(l => l.Username == me).Select(l => l.UploadId).ToListAsync()).ToHashSet();
-        var saved = (await db.SavedItems.Where(s => s.Username == me).Select(s => s.UploadId).ToListAsync()).ToHashSet();
+        var viewer = await db.ViewerSetsAsync(me);
         var items = await db.Items
             .Where(i => i.UploadId != null && i.UploadedBy == me)
             .OrderByDescending(i => i.Likes)
             .Select(i => new { i.UploadId, i.Path, i.Likes, i.UploadedBy })
             .ToListAsync();
 
-        var posts = items.Select(i => new
-        {
-            fileId = i.UploadId,
-            path = i.Path,
-            likes = i.Likes,
-            uploadedBy = i.UploadedBy,
-            likedByMe = liked.Contains(i.UploadId!),
-            savedByMe = saved.Contains(i.UploadId!),
-        }).ToList();
+        var posts = items.Select(i => viewer.ToFeedItem(i.UploadId!, i.Path, i.Likes, i.UploadedBy)).ToList();
 
         var followers = await db.UserFollows.CountAsync(f => f.FollowedUser == me);
-        var following = await db.UserFollows.CountAsync(f => f.FollowerUser == me);
+        var following = viewer.Followed.Count;
 
-        return Ok(new { postCount = posts.Count, totalLikes = posts.Sum(p => p.likes), followers, following, posts });
+        return Ok(new { postCount = posts.Count, totalLikes = posts.Sum(p => p.Likes), followers, following, posts });
     }
 
     public record SaveItemInput(string? Name, string? Path, string? UploadId, string? Keywords, string? Description);
@@ -256,7 +222,7 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         var me = User.FindFirst("sub")?.Value ?? "";
         if (string.IsNullOrEmpty(me)) return Unauthorized();
 
-        var liked = (await db.UserLikes.Where(l => l.Username == me).Select(l => l.UploadId).ToListAsync()).ToHashSet();
+        var viewer = await db.ViewerSetsAsync(me);
 
         var rows = await db.SavedItems
             .Where(s => s.Username == me)
@@ -266,15 +232,8 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
                 (s, i) => new { s.Id, i.UploadId, i.Path, i.Likes, i.UploadedBy })
             .ToListAsync();
 
-        var posts = rows.Select(i => new
-        {
-            fileId = i.UploadId,
-            path = i.Path,
-            likes = i.Likes,
-            uploadedBy = i.UploadedBy,
-            likedByMe = liked.Contains(i.UploadId!),
-            savedByMe = true,
-        });
+        // savedByMe comes out true for every row: each one is in the viewer's saved set by construction.
+        var posts = rows.Select(i => viewer.ToFeedItem(i.UploadId!, i.Path, i.Likes, i.UploadedBy));
         return Ok(posts);
     }
 
@@ -288,11 +247,10 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
         var me = User.FindFirst("sub")?.Value ?? "";
         if (string.IsNullOrEmpty(me)) return Unauthorized();
 
-        var followed = await db.UserFollows.Where(f => f.FollowerUser == me).Select(f => f.FollowedUser).ToListAsync();
-        if (followed.Count == 0) return Ok(Array.Empty<object>());
+        var viewer = await db.ViewerSetsAsync(me);
+        if (viewer.Followed.Count == 0) return Ok(Array.Empty<FeedItemDto>());
 
-        var liked = (await db.UserLikes.Where(l => l.Username == me).Select(l => l.UploadId).ToListAsync()).ToHashSet();
-        var saved = (await db.SavedItems.Where(s => s.Username == me).Select(s => s.UploadId).ToListAsync()).ToHashSet();
+        var followed = viewer.Followed.ToList();
         var hidden = await db.FeedHiddenAuthorsAsync(me);
 
         var items = await db.Items
@@ -301,17 +259,10 @@ public class ItemsController(GooberBoxDbContext db, IAmazonS3 s3, IConfiguration
             .Select(i => new { i.UploadId, i.Path, i.Likes, i.UploadedBy })
             .ToListAsync();
 
+        // authorFollowedByMe comes out true for every row: each author is in the followed set by construction.
         var feed = items
             .Where(i => i.UploadedBy == null || !hidden.Contains(i.UploadedBy))
-            .Select(i => new
-            {
-                fileId = i.UploadId,
-                path = i.Path,
-                likes = i.Likes,
-                uploadedBy = i.UploadedBy,
-                likedByMe = liked.Contains(i.UploadId!),
-                savedByMe = saved.Contains(i.UploadId!),
-            });
+            .Select(i => viewer.ToFeedItem(i.UploadId!, i.Path, i.Likes, i.UploadedBy));
         return Ok(feed);
     }
 
